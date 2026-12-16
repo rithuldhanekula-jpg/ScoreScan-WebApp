@@ -1,0 +1,4 @@
+mpchess chess pieces by Maxime Chupin
+Copyright Maxime Chupin. Distributed under the GNU General Public License version 3 or later.
+Unmodified SVG source files from https://github.com/lichess-org/lila/tree/master/public/piece/mpchess
+See https://github.com/lichess-org/lila/blob/master/COPYING.md and the enclosed GPL-3.0.txt.
