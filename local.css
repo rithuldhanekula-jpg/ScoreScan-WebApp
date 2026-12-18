@@ -1,0 +1,82 @@
+dialog.alignment {
+  padding-top: 12px;
+  max-height: 96dvh;
+}
+dialog.alignment p {
+  font-size: 14px;
+  margin: 6px 0 12px;
+}
+.alignment .grid-preview {
+  position: relative;
+  width: fit-content;
+  margin: auto;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.grid-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: clamp(180px, calc(100dvh - 510px), 38dvh);
+  pointer-events: none;
+}
+.grid-preview canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.alignment-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+.alignment-fields label {
+  font-size: 14px;
+}
+.alignment-fields input,
+.alignment-fields select {
+  font-variant-numeric: tabular-nums;
+}
+.alignment .remember {
+  font-size: 14px;
+}
+.alignment .row:last-child {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  margin: 0;
+  gap: 8px;
+}
+.alignment .row:last-child .wide {
+  flex: 1;
+}
+.alignment .remember input {
+  margin: 0;
+}
+@media (min-width: 420px) {
+  .alignment-fields {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 7px;
+  }
+}
+
+.clockrow:has(.clock-verified) label:first-child {
+  min-width: 0;
+  gap: 3px;
+}
+.clockrow:has(.clock-verified) input[data-time] {
+  width: 80px;
+}
+.clockrow .clock-verified {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  min-height: 44px;
+}
+.clock-verified input {
+  accent-color: var(--clay);
+  width: 20px;
+  height: 20px;
+}

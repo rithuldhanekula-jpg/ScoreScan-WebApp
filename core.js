@@ -3618,7 +3618,405 @@ function* verify(cells) {
   }));
 }
 
+// A local scan retains character scores alongside the original readings.
+// Preserve legacy cells with only word candidates below.
+const symbols = " KQRBNabcdefgh12345678x+#=O-";
+// The worker stores one byte per character logit instead of full float tensors.
+// Sum paths for each legal spelling, including moves absent from the OCR top ten.
+function probabilities(encoded) {
+  const bytes = atob(encoded),
+    p = new Float64Array(bytes.length);
+  for (let t = 0; t < p.length; t += 28) {
+    let total = 0;
+    for (let j = t; j < t + 28; j++)
+      total += p[j] = Math.exp(-bytes.charCodeAt(j) / 12 / 1.15);
+    for (let j = t; j < t + 28; j++) p[j] /= total;
+  }
+  return p;
+}
+function ctc(p, word) {
+  const states = new Uint8Array(word.length * 2 + 1);
+  for (let i = 0; i < word.length; i++)
+    states[2 * i + 1] = symbols.indexOf(word[i]);
+  const v = new Float64Array(states.length);
+  v[0] = 1;
+  for (let t = 0; t < p.length; t += 28) {
+    for (let j = states.length - 1; j >= 0; j--) {
+      const k = states[j];
+      v[j] =
+        p[t + k] *
+        (v[j] +
+          (j ? v[j - 1] : 0) +
+          (k && j > 1 && k !== states[j - 2] ? v[j - 2] : 0));
+    }
+  }
+  return v[v.length - 1] + v[v.length - 2];
+}
+function sanScore(p, word) {
+  return ctc(p, word) + (/[+#]$/.test(word) ? ctc(p, word.slice(0, -1)) : 0);
+}
+
+const ranks = new WeakMap();
+function ranked(cell, fen) {
+  if (!cell?.signals?.length) return [];
+  let entry = ranks.get(cell);
+  if (!entry) {
+    entry = {
+      frames: cell.signals.map(probabilities),
+      scores: new Map(),
+      positions: new Map(),
+    };
+    ranks.set(cell, entry);
+  }
+  if (entry.positions.has(fen)) return entry.positions.get(fen);
+  const list = [];
+  for (const move of continuations(fen)) {
+    const word = move.san;
+    let score = entry.scores.get(word);
+    if (!score) {
+      const probs = entry.frames.map((frame) => sanScore(frame, word));
+      const p = probs.reduce((a, b) => a + b, 0) / probs.length;
+      score = { p, probs };
+      entry.scores.set(word, score);
+    }
+    list.push({ ...score, move });
+  }
+  list.sort((a, b) => b.p - a.p);
+  if (entry.positions.size >= 24) entry.positions.clear();
+  entry.positions.set(fen, list);
+  return list;
+}
+// Compare a few plausible continuations. Never jump an unreadable turn or
+// use future evidence alone to accept a move.
+function* ahead(cells, i, options) {
+  let paths = options.map((option) => ({
+    fen: option.move.fen,
+    first: option.move,
+    score: 0,
+  }));
+  let scores = paths;
+  for (let j = i + 1; j <= i + 18 && j < cells.length; j++) {
+    const cell = cells[j];
+    // Always use the original image evidence here. Confirming a later move must
+    // not change the score of an earlier turn or send review backwards.
+    if (!cell.signals?.length) break;
+    const next = [];
+    for (const path of paths) {
+      yield j;
+      const choices = ranked(cell, path.fen);
+      for (const option of choices.slice(0, 3)) {
+        if (option.p < 0.000001 || option.p < choices[0].p * 0.01) break;
+        next.push({
+          first: path.first,
+          fen: option.move.fen,
+          score: path.score + Math.log(0.002 + option.p),
+        });
+      }
+    }
+    if (!next.length) break;
+    const best = Math.max(...next.map((t) => t.score));
+    const kept = [];
+    for (const option of options) {
+      const candidates = next
+        .filter((t) => t.first === option.move)
+        .sort((a, b) => b.score - a.score);
+      kept.push(...candidates.slice(0, 2).filter((t) => t.score >= best - 10));
+    }
+    paths = kept;
+    scores = paths;
+    if (paths.every((t) => t.first === paths[0].first)) break;
+  }
+  const max = Math.max(...scores.map((t) => t.score));
+  return options.map((option) =>
+    Math.max(
+      -8,
+      ...scores
+        .filter((t) => t.first === option.move)
+        .map((t) => t.score - max),
+    ),
+  );
+}
+// An alternate SAN spelling is useful when the writer leaves out a check,
+// capture sign or the starting file of a rook. Keep spelling and destination
+// evidence distinct from the likelihood of playing a move in this position.
+function forms(san) {
+  const plain = san.replace(/[+#]$/, "");
+  let a = [plain, plain.replace("x", "")];
+  if (/^[KQRBN][a-h1-8]x?[a-h][1-8]/.test(plain))
+    a.push(plain[0] + plain.slice(2));
+  if (/^[a-h]x/.test(plain)) a.push(plain.slice(2));
+  return a;
+}
+function edit(a, b) {
+  const prev = [...Array(b.length + 1).keys()];
+  for (let i = 1; i <= a.length; i++) {
+    let old = prev[0]++;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const hold = prev[j];
+      prev[j] = Math.min(hold + 1, prev[j - 1] + 1, old + cost);
+      old = hold;
+    }
+  }
+  return prev[b.length];
+}
+function visualFit(word, choices) {
+  let score = 0;
+  for (const [letter, p] of choices.slice(0, 6)) {
+    const san = letter.replace(/[+#]$/, "");
+    let cost = Infinity;
+    for (const [i, form] of forms(word).entries())
+      cost = Math.min(cost, edit(form, san) + (i === 0 ? 0 : 0.6));
+    score += p * Math.exp(-3 * cost);
+  }
+  return score;
+}
+function combineScore(p, f, c, fit, alpha = 1, beta = 0.45, gamma = 0.25) {
+  return (
+    Math.log(f + 0.0002) * alpha +
+    Math.log(p + 0.02 * fit + 0.000005) * beta +
+    Math.max(-5, c ?? -3) * gamma
+  );
+}
+function* sequence(cells, i, fen, ordered) {
+  if (ordered.length < 2 || ordered[0].score - ordered[1].score >= 1.9) return;
+  // Limit work on mobile. A wider set of plausible readings gets a
+  // shallower search, with up to four full moves on narrow branches.
+  const branches = ordered
+    .filter((c) => ordered[0].score - c.score < 2)
+    .slice(0, 8);
+  const depth = Math.min(8, Math.floor(48 / branches.length));
+  for (const c of branches) {
+    let pos = c.move.fen;
+    c.future = [];
+    for (let j = i + 1; j <= i + depth && j < cells.length; j++) {
+      const next = cells[j];
+      if (!next.signals?.length) break;
+      yield j;
+      const reply = ranked(next, pos);
+      if (!reply.length) {
+        c.future.push(-6);
+        break;
+      }
+      const probs = ScorePolicy(pos, new Chess(pos).moves({ verbose: true }));
+      let sum = 0.001,
+        best = -Infinity,
+        match;
+      for (const x of reply) {
+        const ink = x.p + 0.02 * visualFit(x.move.san, next.choices);
+        const w = (0.0002 + probs.get(x.move.san)) * Math.sqrt(ink + 0.000005);
+        sum += w;
+        if (w > best) {
+          best = w;
+          match = x;
+        }
+      }
+      c.future.push(Math.log(sum));
+      pos = match.move.fen;
+    }
+  }
+}
+// Policy is a tie-breaker. A missing or weak cell cannot advance on a
+// prediction alone. Restrict automatic moves to the optical winner in every view.
+function* refine(cells, i, fen, list, options, aheadScores, agreed) {
+  yield i;
+  const policy = ScorePolicy(fen, new Chess(fen).moves({ verbose: true }));
+  const ordered = list
+    .map((c) => {
+      const word = c.move.san,
+        fit = visualFit(word, cells[i].choices),
+        prior = policy.get(word);
+      const context = aheadScores[options.indexOf(c)];
+      const score = combineScore(c.p, prior, context, fit);
+      return { ...c, prior, score };
+    })
+    .sort((a, b) => b.score - a.score);
+  yield* sequence(cells, i, fen, ordered);
+  const search = ordered[0].future;
+  if (search) {
+    const peaks = search.map((_, j) =>
+      Math.max(...ordered.map((z) => z.future?.[j] ?? -10)),
+    );
+    for (const item of ordered) {
+      if (!item.future) {
+        item.score -= 5;
+        continue;
+      }
+      for (const [j, v] of item.future.entries()) {
+        item.score += Math.max(-3, v - (peaks[j] ?? v)) * Math.pow(0.9, j);
+      }
+    }
+    ordered.sort((a, b) => b.score - a.score);
+  }
+  // When the destination agrees but the pieces differ, prefer the piece
+  // actually written if both views support it. Always send this to review.
+  const piece = (s) => s.match(/^[RNBQK]/)?.[0],
+    dest = (s) => s.replace(/[+#]/g, "").slice(-2);
+  const [first, other] = ordered;
+  if (
+    other &&
+    dest(first.move.san) === dest(other.move.san) &&
+    piece(other.move.san) &&
+    piece(other.move.san) !== piece(first.move.san) &&
+    piece(other.move.san) === piece(cells[i].choices?.[0]?.[0] || "") &&
+    other.p > first.p * 3 &&
+    other.probs.length > 1 &&
+    other.probs.every((p, k) => p > first.probs[k])
+  ) {
+    [ordered[0], ordered[1]] = [other, first];
+  }
+  const [best, second] = ordered;
+  const margin = second ? best.score - second.score : 0;
+  const strong = best.p > 0.08 && best.prior > 0.09 && margin > 1.6;
+  const supported =
+    best.p > 0.009 &&
+    best.prior > 0.04 &&
+    margin > 2.8 &&
+    best.probs.length > 1 &&
+    Math.min(...best.probs) > 0.002;
+  const confident =
+    !cells[i].reviewAll &&
+    agreed &&
+    best.move === list[0].move &&
+    (strong || supported);
+  return {
+    move: best.move,
+    confident,
+    options: ordered.slice(0, 4).map((t) => t.move.san),
+  };
+}
+
+// Compare the two views separately before considering context. A legal
+// move still needs support in the current photo, even when it is forced.
+function* decide(cells, i, fen) {
+  const cell = cells[i],
+    list = ranked(cell, fen);
+  if (!list.length) return null;
+  const canRefine =
+    cell.readerVersion === 10 && typeof ScorePolicy === "function";
+  if (list[0].p < 0.000001 && (!canRefine || !cell.choices?.length))
+    return null;
+  const best = list[0],
+    runner = list[1]?.p || 0;
+  const gap = best.p / Math.max(runner, 1e-15);
+  const agreed = best.probs.every((p, k) =>
+    list.every((candidate) => candidate.probs[k] <= p),
+  );
+  const options = list.slice(0, 4).filter((c) => c.p >= best.p * 0.001);
+  const aheadScores =
+    options.length > 1 ? yield* ahead(cells, i, options) : [0];
+  const rankedMoves = options
+    .map((c, k) => ({ ...c, adj: c.p * Math.exp((aheadScores[k] || 0) * 0.8) }))
+    .sort((a, b) => b.adj - a.adj);
+  const winner = rankedMoves[0];
+  const ratio = winner.adj / Math.max(1e-15, rankedMoves[1]?.adj || 0);
+  // If the network's unconstrained reading disagrees, demand a larger
+  // lead over the next legal move before considering later positions.
+  const matches = best.move.san === cell.choices?.[0]?.[0];
+  const strong = best.p > 0.04 && gap > (matches ? 3 : 10) && ratio > 25;
+  const consistent =
+    gap > 100 &&
+    ratio > 100 &&
+    best.probs.length > 1 &&
+    Math.min(...best.probs) > 0.003;
+  const confident =
+    !cell.reviewAll &&
+    agreed &&
+    winner.move === best.move &&
+    (strong || consistent);
+  if (
+    canRefine &&
+    (!confident ||
+      (options.length > 1 &&
+        best.p < 0.5 &&
+        aheadScores[0] === aheadScores[1] &&
+        best.p > 0.2))
+  ) {
+    return yield* refine(cells, i, fen, list, options, aheadScores, agreed);
+  }
+  return {
+    move: winner.move,
+    confident,
+    options: rankedMoves.map((c) => c.move.san),
+  };
+}
+// A replay can run many times for the same position. Reuse the verdict
+// only while this cell and every downstream reading in the lookahead match.
+// Store the last result per cell, never a global library of player games.
+const verdicts = new WeakMap();
+function* cachedDecision(cells, i, fen) {
+  const cell = cells[i];
+  const context = cells.slice(i, i + 19).map((c) => c.signals);
+  const prev = verdicts.get(cell);
+  if (
+    prev &&
+    prev.fen === fen &&
+    prev.check === cell.reviewAll &&
+    prev.context.length === context.length &&
+    context.every((a, k) => a === prev.context[k])
+  )
+    return prev.result;
+  const result = yield* decide(cells, i, fen);
+  verdicts.set(cell, { fen, check: cell.reviewAll, context, result });
+  return result;
+}
+// Only advance a matching,
+// high-confidence reading. A blank, conflict or uncertain move stops the line
+// until the user plays that turn. No inferred moves enter the PGN.
+function* localSteps(cells) {
+  let fen = new Chess().fen();
+  const start = fen,
+    moves = [];
+  for (const [i, c] of cells.entries()) {
+    yield i;
+    if (!c.manual && c.signals?.length) {
+      const result = yield* cachedDecision(cells, i, fen);
+      if (!result) break;
+      const { move, confident, options } = result;
+      fen = move.fen;
+      moves.push({
+        san: move.san,
+        fen,
+        confident,
+        reasons: confident ? [] : ["Check handwriting"],
+        options,
+      });
+      if (!confident) break;
+      continue;
+    }
+    const options = continuations(fen);
+    const readings = c.manual ? [[c.raw, 1]] : c.choices || [];
+    const suggestions = [];
+    for (const [word, p] of readings) {
+      const match =
+        options.find((m) => m.san === word) ||
+        options.find((m) => m.san.replace(/[+#]$/, "") === word);
+      if (match && !suggestions.some((x) => x.move === match))
+        suggestions.push({ move: match, p, word });
+    }
+    if (!suggestions.length) break;
+    const { move, p, word } = suggestions[0];
+    const confident =
+      c.manual ||
+      (!c.reviewAll &&
+        word === readings[0][0] &&
+        move.san === word &&
+        p >= 0.96);
+    fen = move.fen;
+    moves.push({
+      san: move.san,
+      fen,
+      confident,
+      reasons: confident ? [] : ["Check handwriting"],
+      options: suggestions.map((x) => x.move.san),
+    });
+    if (!confident) break;
+  }
+  return { start, moves };
+}
+
 function* solveSteps(cells) {
+  if (cells.some(c=>c.local)) return yield* localSteps(cells);
   const input = cells.map((c) => {
     const plain = { move: c.raw || "", doubt: !!c.uncertain };
     return { a: c.a || plain, b: c.b || plain, fixed: c.manual ? c.raw : null };

@@ -261,20 +261,23 @@ async function readSheet(apiKey, file, signal, onStatus) {
     signal.removeEventListener("abort", stop);
   }
 }
-async function scan() {
+async function scan(local = false) {
   if (controller) return;
   const active = new AbortController();
   controller = active;
   let cells = [],
     pages = [],
     meta = { Result: "*" };
-  const status = (s) =>
+  let worker;
+  const workerForScan = () =>
+    (worker ||= new Worker("./scan-worker.js?v=10", { type: "module" }));
+  const status = (s, info = "Keep ScoreScan open while it reads your sheet.") =>
     dialog(
-      `<div class="spinner"></div><h2>${s}</h2><p>Keep ScoreScan open while it reads your sheet.</p>${button("cancel", "Cancel scan", null, "wide")}`,
+      `<div class="spinner"></div><h2 id="scan-status">${esc(s)}</h2><p>${esc(info)}</p>${button("cancel", "Cancel scan", null, "wide")}`,
     );
   try {
     let apiKey = key;
-    if (!apiKey) {
+    if (!local && !apiKey) {
       try {
         apiKey = await unlockCredential(await vault("get"));
       } catch {
@@ -286,12 +289,9 @@ async function scan() {
     if (active.signal.aborted) return;
     for (const [i, file] of files.entries()) {
       status("Reading page " + (i + 1) + " of " + files.length);
-      const { page, jpg } = await readSheet(
-        apiKey,
-        file,
-        active.signal,
-        status,
-      );
+      const { page, jpg } = local
+        ? await readLocal(file, active.signal, status, i + 1, workerForScan)
+        : await readSheet(apiKey, file, active.signal, status);
       if (active.signal.aborted) return;
       if (!i) Object.assign(meta, page.meta);
       page.cells.forEach((c) => (c.page = i));
@@ -314,7 +314,19 @@ async function scan() {
       true,
     );
   } catch (e) {
-    if (!active.signal.aborted && /Google returned 503\b/.test(e.message)) {
+    if (!active.signal.aborted && local) {
+      dialog(
+        heading("On-device scan stopped") +
+          "<p>" +
+          esc(e.message) +
+          "</p>" +
+          button("retrylocal", "Try again", null, "primary wide") +
+          button("close", "Close", null, "wide"),
+      );
+    } else if (
+      !active.signal.aborted &&
+      /Google returned 503\b/.test(e.message)
+    ) {
       dialog(
         heading("Gemini is temporarily unavailable") +
           `<p>Google returned 503. Wait a moment, then retry with the same photos. Your key is still set.</p>` +
@@ -339,6 +351,7 @@ async function scan() {
           button("setup", "Check key and retry", null, "primary wide"),
       );
   } finally {
+    worker?.terminate();
     if (controller === active) controller = null;
   }
 }
@@ -607,7 +620,7 @@ function playMove(san) {
         cells[i] = {
           ...next,
           manual: false,
-          raw: next.a?.move || next.b?.move || "",
+          raw: next.choices?.[0]?.[0] || next.a?.move || next.b?.move || "",
         };
     }
   }
@@ -894,11 +907,14 @@ function clocks() {
     );
   dialog(
     heading("Clock times", "export") +
-      "<p>Enter minutes, m:ss or h:mm:ss. Clear a reading to omit it. Highlighted times need a check.</p>" +
+      (game.cells.some((c) => c.local)
+        ? "<p>Enter minutes, m:ss or h:mm:ss. Check each time against its row. Only checked times are included in the PGN.</p>"
+        : "<p>Enter minutes, m:ss or h:mm:ss. Check highlighted times before saving. Clear any you can’t verify to omit them.</p>") +
       order
         .map((i) => {
           const c = game.cells[i];
           return `<div class="clockrow ${clockIssue(game.cells, i) ? "flag" : ""}"><label>${label(i)} ${i % 2 ? "Black" : "White"} · ${esc(line.moves[i]?.san || c.raw || "—")}<input aria-label="Time at ${label(i)}" value="${esc(c.clock)}" data-time="${i}" placeholder="—"></label>
+ ${c.local ? `<label class="clock-verified"><input aria-label="Verified time at ${label(i)}" data-verified="${i}" type="checkbox" ${c.clockChecked ? "checked" : ""}></label>` : ""}
  ${game.pages[c.page] ? button("clockphoto-" + i, "View sheet", "photo", "solo") : ""}</div>`;
         })
         .join("") +
@@ -1071,7 +1087,7 @@ const actions = {
   },
   export: exportPanel,
   times: clocks,
-  clockphoto: (i) => {
+  clockphoto: async (i) => {
     const row = $('[data-time="' + i + '"]').closest(".clockrow");
     if (row.querySelector("img")) {
       row.querySelector("img").remove();
@@ -1079,7 +1095,11 @@ const actions = {
     }
     const cell = game.cells[i];
     const image = document.createElement("img");
-    image.src = game.pages[cell.page];
+    const source = game.pages[cell.page];
+    image.src =
+      cell.local && cell.box
+        ? renderPhoto(await imageFrom(source), cell.box, 900)
+        : source;
     image.alt = "Scoresheet";
     row.append(image);
   },
@@ -1096,7 +1116,17 @@ const actions = {
     const next = game.cells.slice();
     for (const el of readings) {
       const i = +el.dataset.time;
-      next[i] = { ...next[i], clock: el.value.trim(), clockChecked: true };
+      const clock = el.value.trim();
+      const confirmed =
+        !next[i].local ||
+        !clock ||
+        modal.querySelector('[data-verified="' + i + '"]').checked;
+      next[i] = {
+        ...next[i],
+        clock,
+        clockChecked: confirmed,
+        checkClock: !confirmed,
+      };
     }
     game.cells = next;
     undo = [];
@@ -1108,7 +1138,8 @@ const actions = {
   share: () => share("share"),
   download: () => share("download"),
   open: (i) => openGame(recent[i]),
-  retryscan: scan,
+  retryscan: () => scan(),
+  retrylocal: () => scan(true),
   ...libraryActions,
   ...tabActions,
 };
@@ -1153,7 +1184,8 @@ document.addEventListener("change", (e) => {
     files = Array.from(el.files);
     el.value = "";
     if (files.length) {
-      if (key || hasSavedKey) scan();
+      if (preferences.reader === "local") scan(true);
+      else if (key || hasSavedKey) scan();
       else setup();
     }
     return;
@@ -1187,6 +1219,12 @@ document.addEventListener("change", (e) => {
 });
 modal.addEventListener("input", (e) => {
   const k = e.target.dataset.field;
+  if (e.target.dataset.time != null) {
+    const verified = modal.querySelector(
+      '[data-verified="' + e.target.dataset.time + '"]',
+    );
+    if (verified) verified.checked = !!e.target.value.trim();
+  }
   if (e.target.matches("[data-rating]"))
     e.target.value = e.target.value.replace(/\D/g, "").slice(0, 4);
   if (k) {

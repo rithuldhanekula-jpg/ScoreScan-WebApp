@@ -114,7 +114,7 @@ function drawScan() {
   app.className = "landing";
   app.innerHTML = `<header>${toggle(defaults)}${button("paste", "Paste PGN", "paste", "text-action")}</header>
  <div class="row between scan-title"><h1>New game</h1>${button("details", "Details", "edit", "text-action")}</div>
- <p class="intro">Enter moves on the board or scan a scoresheet.</p>
+ <p class="intro">${preferences.reader === "local" ? "Play a move or scan on device without a key." : "Play a move or scan with Gemini."}</p>
  <div id="board" aria-label="Chessboard"></div>
  <div class="row board-tools">
  <span aria-live="polite" class="turn-label ${index % 2 ? "black" : ""}">${turn}</span>
@@ -162,6 +162,11 @@ function playerFields(meta, live = false) {
 }
 
 const options = {
+  reader: {
+    title: "Scoresheet reader",
+    values: { local: "On device · Beta", gemini: "Gemini" },
+    help: "On device reads English chess notation on ruled sheets without an API key. The first download is about 23 MB. Gemini sends photos to Google using your own key and can read more layouts.",
+  },
   quality: {
     title: "Scan quality",
     values: { standard: "Standard", detail: "High detail" },
@@ -228,8 +233,9 @@ function settingsTab() {
   app.innerHTML = `<h1>Settings</h1>
  <section><h2>Scanning</h2>
  <label class="setting">Include clock times<input type="checkbox" data-clocks role="switch" ${defaults ? "checked" : ""}></label>
- ${pref("quality")}
- ${row("settings", "Gemini API key", hasSavedKey ? "Saved" : key ? "This session" : "Set up")}
+ ${pref("reader")}
+ ${preferences.reader === "gemini" ? pref("quality") : ""}
+ ${preferences.reader === "gemini" || hasSavedKey || key ? row("settings", "Gemini API key", hasSavedKey ? "Saved" : key ? "This session" : "Set up") : ""}
  </section>
  <section><h2>Board</h2>${pref("pieces")}${pref("colors")}</section>
  <section><h2>Data</h2>
@@ -240,7 +246,7 @@ function settingsTab() {
  ${row("how", "How scanning works")}
  ${row("shareapp", "Share ScoreScan")}
  ${row("credits", "Credits and licenses")}
- <div class="setting">Version<span>1.0.0</span></div>
+ <div class="setting">Version<span>1.2.0</span></div>
  </section>${navigation("settings")}`;
 }
 function preference(id) {
@@ -270,7 +276,9 @@ function how() {
   dialog(
     heading("How scanning works") +
       `<p>Photograph the whole sheet in even light. Include the move numbers and keep the page flat. For multiple pages, select photos in game order.</p>
- <p>ScoreScan sends the photo and overlapping strips directly to Google Gemini with your key. Each page uses two requests. Your Gemini quota and rates apply.</p>
+ <p>On device (beta) works without a key. Use a ruled sheet with a move number and White and Black columns, in one or two pairs. Check that the grid follows every row and the last move is correct. The reader works best with clear English notation. The reader compares the handwriting with legal moves and later rows. A small chess model helps rank close matches. Clock estimates use neighboring times and need your approval before export. This can take longer. It can still mistake one legal move for another. Choose Review every move for a full check.</p>
+ <p>For handwritten whole minutes, keep Times written beside moves on. Local clock estimates stay out of PGN until you check and save them in Export. Enter game details yourself.</p>
+ <p>Gemini is optional. When you select Gemini, ScoreScan sends the photo and strips to Google with your key in two requests per page. Your Gemini quota and rates apply.</p>
  <p>The scanner skips player names and ratings. You can cover those on the sheet before taking a photo. Add them later in Details.</p>
  <p>The board plays through legal moves and pauses for corrections. Play the right move on the board to continue. Check the game before exporting.</p>
  <p>Clock times are optional. Review uncertain times in Export to include them in the PGN.</p>`,
@@ -279,7 +287,7 @@ function how() {
 function credits() {
   dialog(
     heading("Credits and licenses") +
-      `<p>mpchess pieces by Maxime Chupin via Lichess. <a href="./mpchess/NOTICE.txt" target="_blank">Credits</a> · <a href="./mpchess/GPL-3.0.txt" target="_blank">GPL v3+</a></p>
+      `<p>Neural Chess v3.1-nano by Peter Baer · <a href="./reader/NEURAL-CHESS.txt" target="_blank">Credits and license</a></p><p>Chess OCR BiLSTM by Gerhard Trippen · <a href="./reader/MODEL.txt" target="_blank">Model and license</a></p><p>ONNX Runtime Web · <a href="./reader/LICENSE-ORT.txt" target="_blank">License</a> · <a href="./reader/NOTICES-ORT.txt" target="_blank">Notices</a></p><p>mpchess pieces by Maxime Chupin via Lichess. <a href="./mpchess/NOTICE.txt" target="_blank">Credits</a> · <a href="./mpchess/GPL-3.0.txt" target="_blank">GPL v3+</a></p>
  <p><a href="./newsreader-license.txt" target="_blank">Newsreader font license</a></p>
  <p><a href="./CHESS-LICENSE.txt" target="_blank">chess.js license</a></p>`,
   );
