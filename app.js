@@ -270,7 +270,7 @@ async function scan(local = false) {
     meta = { Result: "*" };
   let worker;
   const workerForScan = () =>
-    (worker ||= new Worker("./scan-worker.js?v=10", { type: "module" }));
+    (worker ||= new Worker("./scan-worker.js?v=11", { type: "module" }));
   const status = (s, info = "Keep ScoreScan open while it reads your sheet.") =>
     dialog(
       `<div class="spinner"></div><h2 id="scan-status">${esc(s)}</h2><p>${esc(info)}</p>${button("cancel", "Cancel scan", null, "wide")}`,

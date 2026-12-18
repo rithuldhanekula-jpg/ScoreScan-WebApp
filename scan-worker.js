@@ -87,7 +87,7 @@ self.onmessage = async ({ data }) => {
       cells.push({
         ...LocalReader.cell(turn, choices, times[i]),
         signals,
-        readerVersion: 10,
+        readerVersion: 11,
       });
       self.postMessage({ progress: i + 1 });
     }

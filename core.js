@@ -3888,12 +3888,13 @@ function* refine(cells, i, fen, list, options, aheadScores, agreed) {
 
 // Compare the two views separately before considering context. A legal
 // move still needs support in the current photo, even when it is forced.
-function* decide(cells, i, fen) {
+function* readMove(cells, i, fen) {
   const cell = cells[i],
     list = ranked(cell, fen);
   if (!list.length) return null;
   const canRefine =
-    cell.readerVersion === 10 && typeof ScorePolicy === "function";
+    (cell.readerVersion === 10 || cell.readerVersion === 11) &&
+    typeof ScorePolicy === "function";
   if (list[0].p < 0.000001 && (!canRefine || !cell.choices?.length))
     return null;
   const best = list[0],
@@ -3940,6 +3941,68 @@ function* decide(cells, i, fen) {
     options: rankedMoves.map((c) => c.move.san),
   };
 }
+// Two rooks can arrive at the same square. A missing origin file can
+// turn the handwritten move into a different, legal rook move. Keep the
+// board in review when the other spelling fits the same rank or file.
+function rookConflict(cell, list, san) {
+  if (!san.startsWith("R")) return false;
+  const dest = san.replace(/[+#]$/, "").slice(-2);
+  return list.some(({ move, p }) => {
+    const parts = /^R[a-h1-8]x?([a-h][1-8])[+#]?$/.exec(move.san);
+    if (!parts) return false;
+    const square = parts[1];
+    if (square === dest) return true;
+    if (square[0] !== dest[0] && square[1] !== dest[1]) return false;
+    return p > 0.0001 || (cell.choices || []).some(([word, weight]) =>
+      weight >= 0.002 && forms(move.san).includes(word.replace(/[+#]$/, "")),
+    );
+  });
+}
+
+// A clear reply can distinguish a pawn from a piece or recover a missing
+// capture sign. Only suggest a change when exactly one plausible reading
+// allows that reply. Never auto-play a correction inferred this way.
+function* checkReply(cells, i, list, result) {
+  const next = cells[i + 1];
+  if (!next?.signals?.length) return result;
+  const reply = (move) => ranked(next, move.fen)[0]?.p || 0;
+  if (reply(result.move) >= 0.01) return result;
+  const cell = cells[i];
+  let candidate;
+  for (const item of list) {
+    if (item.move === result.move) continue;
+    if (
+      item.p < 0.001 &&
+      !(cell.choices || []).some(([word, weight]) =>
+        weight >= 0.01 && forms(item.move.san).includes(word.replace(/[+#]$/, "")),
+      )
+    ) continue;
+    yield i;
+    if (reply(item.move) < 0.1) continue;
+    result.confident = false;
+    if (candidate) return result;
+    candidate = item.move;
+  }
+  if (candidate) {
+    result.move = candidate;
+    result.options = [
+      candidate.san,
+      ...result.options.filter((s) => s !== candidate.san),
+    ].slice(0, 4);
+  }
+  return result;
+}
+
+function* decide(cells, i, fen) {
+  const result = yield* readMove(cells, i, fen);
+  const cell = cells[i];
+  // Preserve the review order of scans saved by earlier versions.
+  if (!result || cell.readerVersion !== 11) return result;
+  const list = ranked(cell, fen);
+  if (rookConflict(cell, list, result.move.san)) result.confident = false;
+  return yield* checkReply(cells, i, list, result);
+}
+
 // A replay can run many times for the same position. Reuse the verdict
 // only while this cell and every downstream reading in the lookahead match.
 // Store the last result per cell, never a global library of player games.
