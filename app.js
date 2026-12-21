@@ -573,7 +573,9 @@ function paintBoard() {
       const j = flip ? 63 - i : i,
         p = squares[j],
         s = "abcdefgh"[j % 8] + (8 - Math.floor(j / 8));
-      return `<button data-square="${s}" aria-label="${s} ${p ? (p.color === "w" ? "white " : "black ") + { p: "pawn", n: "knight", q: "queen", b: "bishop", k: "king", r: "rook" }[p.type] : "empty"}" class="sq ${(i + Math.floor(i / 8)) % 2 ? "dark" : ""} ${last.includes(s) ? "last" : ""} ${s === chosen ? "picked" : ""} ${legal.some((m) => m.to === s) ? "target" : ""}">${boardPiece(p)}
+      const rank = i % 8 === 0 ? `<span class="coord rank" aria-hidden="true">${s[1]}</span>` : "";
+      const file = i >= 56 ? `<span class="coord file" aria-hidden="true">${s[0]}</span>` : "";
+      return `<button data-square="${s}" aria-label="${s} ${p ? (p.color === "w" ? "white " : "black ") + { p: "pawn", n: "knight", q: "queen", b: "bishop", k: "king", r: "rook" }[p.type] : "empty"}" class="sq ${(i + Math.floor(i / 8)) % 2 ? "dark" : ""} ${last.includes(s) ? "last" : ""} ${s === chosen ? "picked" : ""} ${legal.some((m) => m.to === s) ? "target" : ""}">${boardPiece(p)}${rank}${file}
 </button>`;
     })
     .join("");

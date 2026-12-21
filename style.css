@@ -330,6 +330,7 @@ footer {
   color: var(--ink);
 }
 #board {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: repeat(8, 1fr);
   grid-template-rows: repeat(8, 1fr);
@@ -353,6 +354,27 @@ footer {
 }
 .sq.dark {
   background: var(--dark, var(--inactive));
+}
+.sq .coord {
+  position: absolute;
+  pointer-events: none;
+  font-size: 10px;
+  font-size: clamp(8px, 2.55cqi, 13px);
+  line-height: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--coord, #706858);
+}
+.sq.dark .coord {
+  color: var(--coord-dark, #453f33);
+}
+.coord.rank {
+  top: 4%;
+  left: 5%;
+}
+.coord.file {
+  bottom: 3%;
+  right: 5%;
 }
 .sq.last:before,
 .sq.picked:before,
@@ -1287,11 +1309,15 @@ dialog.options {
 .swatch.sage {
   --light: #eef1df;
   --dark: #8fa584;
+  --coord: #4c6646;
+  --coord-dark: #20351e;
 }
 #board[data-colors="blue"],
 .swatch.blue {
   --light: #ecf1f4;
   --dark: #91a9bc;
+  --coord: #49647a;
+  --coord-dark: #1b3347;
 }
 .swatch {
   display: block;

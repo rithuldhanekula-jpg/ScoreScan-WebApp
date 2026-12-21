@@ -246,7 +246,7 @@ function settingsTab() {
  ${row("how", "How scanning works")}
  ${row("shareapp", "Share ScoreScan")}
  ${row("credits", "Credits and licenses")}
- <div class="setting">Version<span>1.2.1</span></div>
+ <div class="setting">Version<span>1.2.2</span></div>
  </section>${navigation("settings")}`;
 }
 function preference(id) {
