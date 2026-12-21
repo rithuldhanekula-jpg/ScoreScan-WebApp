@@ -171,7 +171,7 @@ const options = {
   review: {
     title: "Move review",
     values: { strong: "Pause on uncertainty", all: "Review every move" },
-    help: "On device, clear handwriting and moves supported by the legal continuation play automatically. Tap a highlighted suggestion to play it or correct it on the board. With Gemini, both readings must agree with an independent check on your device (about 23 MB on first use). If that check is unavailable, review each move.",
+    help: "On device, ScoreScan checks close readings against later moves. It pauses when more than one reading still fits or the writing is unclear. Tap a highlighted suggestion to play it or correct it on the board. With Gemini, both readings must agree with an independent check on your device (about 23 MB on first use). If that check is unavailable, review each move.",
   },
   alignment: {
     title: "Scoresheet grid",
@@ -259,7 +259,7 @@ function settingsTab() {
  ${row("how", "How scanning works")}
  ${row("shareapp", "Share ScoreScan")}
  ${row("credits", "Credits and licenses")}
- <div class="setting">Version<span>1.5.0</span></div>
+ <div class="setting">Version<span>1.6.0</span></div>
  </section>${navigation("settings")}`;
 }
 function preference(id) {

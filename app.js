@@ -319,7 +319,10 @@ async function scan(local = false) {
       page.cells.forEach((c, j) => {
         c.page = i;
         c.strictReview = true;
-        if (local) c.balanced = true;
+        if (local) {
+          c.balanced = true;
+          c.trace = true;
+        }
         if (!local) {
           delete c.proof;
           c.reviewAll = preferences.review === "all";

@@ -4196,6 +4196,7 @@ function* decide(cells, i, fen) {
     checkPiece(cells, i, list, result);
     if (cell.balanced && prior) {
       reviewRook(result, list);
+      result.prior = prior.get(result.move.san);
       result.confident = supportedReading(cell, result, list, prior);
       return result;
     }
@@ -4232,6 +4233,100 @@ function* cachedDecision(cells, i, fen) {
   verdicts.set(cell, { fen, check: cell.reviewAll, balanced: cell.balanced, context, result });
   return result;
 }
+// A rook's destination can be more important than the confidence of a
+// single letter. If a later checking capture is written on that rank and
+// another reading lines up with the attacking rook, ask the player.
+function rookExchangeRisk(cells, i, fen, move) {
+  const san = move.san;
+  if (!/^R[a-h][1-8]$/.test(san)) return false;
+  const alternatives = ranked(cells[i], fen).filter(c =>
+    c.move.san !== san && /^R[a-h][1-8]$/.test(c.move.san) &&
+    c.move.san[2] === san[2] && c.p >= 0.002);
+  if (!alternatives.length) return false;
+  const board = new Chess(fen);
+  const files = board.board().flat().filter(p => p && p.type === "r" &&
+    p.color !== board.turn()).map(p => p.square[0]);
+  if (files.includes(san[1]) || !alternatives.some(c => files.includes(c.move.san[1])))
+    return false;
+  for (let j = i + 1; j < cells.length && j <= i + 18; j += 2) {
+    const next = cells[j];
+    if (next.page !== cells[i].page || !next.signals?.length) break;
+    const mass = (next.choices || []).reduce((sum, [s, p]) =>
+      sum + (/^Rx[a-h][1-8][+#]$/.test(s) && s[3] === san[2] ? p : 0), 0);
+    if (mass > 0.4) return true;
+  }
+  return false;
+}
+// Resolve a close reading only when later ink rules out *each* credible
+// alternative. Look ahead on a private board, never adding hypothetical
+// moves to the game, and never use this pass to confirm its own evidence.
+function* traceAlternatives(cells, i, fen, result) {
+  const cell = cells[i], san = result.move.san;
+  if (!cell.trace || cell.reviewAll || cell.manual || !cell.choices?.length ||
+      !result.evidence || !result.prior || san.startsWith("O-")) return false;
+  const list = ranked(cell, fen);
+  if (rookConflict(cell, list, san)) return false;
+  const ink = list.find(c => c.move.san === san)?.p || 0;
+  const capture = san.includes("x");
+  const clearChoice = result.evidence.original === result.move &&
+    result.margin >= 1.9 && ink >= 0.01 && result.prior >= 0.07 &&
+    ink >= list[0].p * 0.2 && result.evidence.future === 0;
+  // A capture with an unclear destination can still have a legible
+  // piece and capture sign. Require both and a readable continuation.
+  const captureShape = capture && result.prior >= 0.15 &&
+    result.margin >= 2 && ink >= 0.0002 &&
+    cell.choices[0][0].startsWith(san.split("x")[0] + "x");
+  const trade = capture && result.prior >= 0.2 && ink >= 0.0005 &&
+    result.evidence.alternatives.some(x => x.san === san && x.score === 0) &&
+    cell.choices.some(([s, p]) => p >= 0.08 && s.endsWith(san.slice(-3)));
+  if (!clearChoice && !captureShape && !trade) return false;
+
+  // Keep near matches and all moves of a legible piece to the same rank.
+  // A second plausible route is enough to pause, irrespective of policy.
+  const paths = list.filter(c => {
+    const other = c.move.san;
+    return other !== san && (c.p >= list[0].p * 0.02 ||
+      (capture && other.includes("x") && (other[0] === san[0] || other.slice(-2) === san.slice(-2))) ||
+      (/^[KQRBN]/.test(san) && other[0] === san[0] && other.at(-1) === san.at(-1)));
+  }).map(c => c.move.fen);
+  if (!paths.length || paths.length > 12) return false;
+
+  let pos = result.move.fen, evidence = 0, gaps = 0;
+  const bare = s => s.replace(/[+#]$/, "").replace(/^([KQRBN])[a-h1-8](x?[a-h][1-8])$/, "$1$2");
+  for (let j = i + 1; j < cells.length && j <= i + 30; j++) {
+    const next = cells[j];
+    // Use the original image signals even after the player corrects a later
+    // move. A later edit must never reopen a previously resolved turn.
+    if (!next.trace || next.reviewAll || next.page !== cell.page ||
+        !next.signals?.length || !next.choices?.length) return false;
+    yield j;
+    const read = yield* cachedDecision(cells, j, pos);
+    if (!read) return false;
+    const word = read.move.san;
+    const probability = ranked(next, pos).find(c => c.move.san === word)?.p || 0;
+    const anchor = read.confident && probability >= 0.12 &&
+      next.choices.some(([s, p]) => p >= 0.1 && bare(s) === bare(word));
+    if (anchor) evidence++;
+    if (!read.confident && probability < 0.001) gaps++;
+    if (gaps > 2) return false;
+    for (let k = paths.length - 1; k >= 0; k--) {
+      const legal = continuations(paths[k]);
+      // Keep an explicit origin (e.g. Nbd7). A substitute can make the
+      // move unambiguous, so also allow a single shortened spelling.
+      const exact = legal.find(c => c.san === word);
+      const matches = exact ? [exact] : legal.filter(c => bare(c.san) === bare(word));
+      if (matches.length > 1) return false;
+      if (matches.length) paths[k] = matches[0].fen;
+      else {
+        if (!anchor) return false;
+        paths.splice(k, 1);
+      }
+    }
+    if (!paths.length) return evidence >= 2;
+    pos = read.move.fen;
+  }
+  return false;
+}
 // Only advance a matching,
 // high-confidence reading. A blank, conflict or uncertain move stops the line
 // until the user plays that turn. No inferred moves enter the PGN.
@@ -4244,7 +4339,9 @@ function* localSteps(cells) {
     if (!c.manual && c.signals?.length) {
       const result = yield* cachedDecision(cells, i, fen);
       if (!result) break;
-      const { move, confident, options } = result;
+      const { move, options } = result;
+      const confident = (result.confident || (yield* traceAlternatives(cells, i, fen, result))) &&
+        !(c.trace && rookExchangeRisk(cells, i, fen, move));
       fen = move.fen;
       moves.push({
         san: move.san,
