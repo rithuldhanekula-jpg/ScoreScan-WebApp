@@ -316,6 +316,8 @@ async function readLocal(file, signal, status, pageNo, workerForScan) {
     if (message)
       message.textContent = "Reading turn " + n + " of " + turns.length;
   });
-  if (reviewAll) for (const cell of cells) cell.reviewAll = true;
+  // Keep an empty slot in sequence even if the model sees a grid mark.
+  for (const [i, cell] of cells.entries())
+    if (reviewAll || turns[i].ink === false) cell.reviewAll = true;
   return { page: { cells, meta: {}, first: 1 }, jpg };
 }

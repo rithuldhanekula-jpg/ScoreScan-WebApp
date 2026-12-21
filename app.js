@@ -319,6 +319,7 @@ async function scan(local = false) {
       page.cells.forEach((c, j) => {
         c.page = i;
         c.strictReview = true;
+        if (local) c.balanced = true;
         if (!local) {
           delete c.proof;
           c.reviewAll = preferences.review === "all";
@@ -456,6 +457,13 @@ function listedTurns(flow) {
     Math.max(game.replayLimit, index + Number(flow.needsMove)),
   );
 }
+// Never offer raw OCR text as a playable move. Only the verified legal
+// suggestion at the current review boundary can be accepted with one tap.
+function reviewSuggestion(flow) {
+  if (!flow.needsMove || game.deletedAt || game.demo || !game.pages.length ||
+      playing || app.inert || !game.cells[index]?.ai) return null;
+  return line.moves[index]?.san || null;
+}
 function scoreTable(flow) {
   const count = listedTurns(flow);
   if (!game.deletedAt && !game.cells.length && isManualGame())
@@ -472,6 +480,8 @@ function scoreTable(flow) {
       (flow.needsMove ||
         (!playing && game.pages.length && !game.deletedAt && cell));
     const san = move?.san || cell?.raw || "…";
+    if (active && reviewSuggestion(flow))
+      return `<button class="turn current suggestion" aria-current="step" aria-label="Play ${label(i)} ${esc(san)}" data-do="suggestion-${i}">${esc(san)}${icon("play")}</button>`;
     const target = isManualGame() && i < flow.stop ? i + 1 : i;
     const cls = active
       ? "current"
@@ -702,7 +712,9 @@ function draw() {
         : flow.needsMove
           ? game.demo && index === 2
             ? "Move the knight from g1 to f3."
-            : `Play ${side}’s move ${Math.floor(index / 2) + 1} on the board.`
+            : reviewSuggestion(flow)
+              ? `Tap ${esc(reviewSuggestion(flow))} above or play a different move.`
+              : `Play ${side}’s move ${Math.floor(index / 2) + 1} on the board.`
           : flow.finished
             ? index
               ? isManualGame() &&
@@ -1237,6 +1249,11 @@ const actions = {
   },
   back: () => seek(index - 1),
   next: () => seek(index + 1),
+  suggestion: (i) => {
+    if (activeTab !== "review" || Number(i) !== index) return;
+    const san = reviewSuggestion(playback(line, game.cells.length, index));
+    if (san && position.moves().includes(san)) playMove(san);
+  },
   go: (i) => seek(+i),
   speed: () => {
     speed = speed === 8 ? 1 : speed * 2;

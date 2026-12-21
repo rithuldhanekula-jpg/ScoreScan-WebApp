@@ -825,6 +825,15 @@ legend {
   scrollbar-color: var(--border) transparent;
   -webkit-overflow-scrolling: touch;
 }
+#history .suggestion {
+  justify-content: space-between;
+  min-height: 44px;
+  padding-right: 12px;
+}
+#history .suggestion .icon {
+  width: 16px;
+  height: 16px;
+}
 #history .turn {
   touch-action: pan-y;
 }

@@ -171,7 +171,7 @@ const options = {
   review: {
     title: "Move review",
     values: { strong: "Pause on uncertainty", all: "Review every move" },
-    help: "Only strongly supported readings play automatically. With Gemini, both readings must agree with an independent check on your device (about 23 MB on first use). If that check is unavailable, review each move.",
+    help: "On device, clear handwriting and moves supported by the legal continuation play automatically. Tap a highlighted suggestion to play it or correct it on the board. With Gemini, both readings must agree with an independent check on your device (about 23 MB on first use). If that check is unavailable, review each move.",
   },
   alignment: {
     title: "Scoresheet grid",
@@ -259,7 +259,7 @@ function settingsTab() {
  ${row("how", "How scanning works")}
  ${row("shareapp", "Share ScoreScan")}
  ${row("credits", "Credits and licenses")}
- <div class="setting">Version<span>1.4.0</span></div>
+ <div class="setting">Version<span>1.5.0</span></div>
  </section>${navigation("settings")}`;
 }
 function preference(id) {
@@ -293,7 +293,7 @@ function how() {
  <p>For handwritten whole minutes, keep Times written beside moves on. Local clock estimates stay out of PGN until you check and save them in Export. Enter game details yourself.</p>
  <p>Gemini is optional. When you select Gemini, ScoreScan sends the photo and strips to Google with your key in two requests per page. Your Gemini quota and rates apply.</p>
  <p>The scanner skips player names and ratings. You can cover those on the sheet before taking a photo. Add them later in Details.</p>
- <p>The board plays through legal moves and pauses for corrections. Play the right move on the board to continue. Check the game before exporting.</p>
+ <p>The board plays through legal moves and pauses for corrections. Tap the highlighted move to use it, or play a correction on the board to continue. Check the game before exporting.</p>
  <p>Clock times are optional. Review uncertain times in Export to include them in the PGN.</p>`,
   );
 }

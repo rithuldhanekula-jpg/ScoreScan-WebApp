@@ -3881,6 +3881,7 @@ function* refine(cells, i, fen, list, options, aheadScores, agreed) {
     (strong || supported);
   return {
     move: best.move,
+    margin,
     confident,
     options: ordered.slice(0, 4).map((t) => t.move.san),
   };
@@ -3925,21 +3926,26 @@ function* readMove(cells, i, fen) {
     agreed &&
     winner.move === best.move &&
     (strong || consistent);
-  if (
-    canRefine &&
+  const refineReading = canRefine &&
     (!confident ||
       (options.length > 1 &&
         best.p < 0.5 &&
         aheadScores[0] === aheadScores[1] &&
-        best.p > 0.2))
-  ) {
-    return yield* refine(cells, i, fen, list, options, aheadScores, agreed);
+        best.p > 0.2));
+  const result = refineReading
+    ? yield* refine(cells, i, fen, list, options, aheadScores, agreed)
+    : { move: winner.move, confident, options: rankedMoves.map(c => c.move.san) };
+  if (cell.balanced) {
+    const k = options.findIndex(o => o.move === result.move);
+    result.evidence = {
+      original: result.move,
+      confident: result.confident,
+      future: aheadScores[k],
+      other: Math.max(-8, ...aheadScores.filter((_, j) => j !== k)),
+      alternatives: options.map((o, j) => ({ san: o.move.san, score: aheadScores[j] })),
+    };
   }
-  return {
-    move: winner.move,
-    confident,
-    options: rankedMoves.map((c) => c.move.san),
-  };
+  return result;
 }
 // Two rooks can arrive at the same square. A missing origin file can
 // turn the handwritten move into a different, legal rook move. Keep the
@@ -4119,6 +4125,59 @@ function clearInk(choices, san, threshold) {
     return false;
   return word.replaceAll("0", "O") === san;
 }
+// When two rook destinations look alike, later captures or checks can
+// distinguish them. Suggest a different square only when there is one
+// well-supported alternative, and leave the decision to the player.
+function reviewRook(result, list) {
+  const e = result.evidence, san = result.move.san;
+  if (!e || e.original !== result.move || !(e.future <= -4) ||
+      !/^R[a-h][1-8][+#]?$/.test(san) || result.move !== list[0].move) return;
+  const alternatives = list.slice(1).filter(({ move, p }) =>
+    /^R[a-h][1-8][+#]?$/.test(move.san) &&
+    (move.san[1] === san[1] || move.san[2] === san[2]) &&
+    p >= Math.max(0.03, list[0].p * 0.1) &&
+    e.alternatives.some(a => a.san === move.san && a.score >= -1));
+  if (alternatives.length !== 1) return;
+  result.move = alternatives[0].move;
+  result.options = [result.move.san, ...result.options.filter(s => s !== result.move.san)].slice(0, 4);
+}
+
+// Compare the handwriting with the legal alternatives in this position.
+// The raw decoder can prefer an impossible spelling even when several
+// views of the ink and the following moves support the same legal reading.
+function supportedReading(cell, result, list, prior) {
+  const e = result.evidence, san = result.move.san;
+  if (cell.reviewAll || !cell.choices?.length || !e || e.original !== result.move ||
+      !(e.future >= -2) || rookConflict(cell, list, san)) return false;
+  const candidate = list.find(c => c.move === result.move);
+  const top = candidate === list[0];
+  const p = candidate.p, policy = prior.get(san) || 0;
+  const lead = p / Math.max(1e-12, list[1]?.p || 0);
+  const strongLine = e.future === 0 && e.alternatives.length > 1 && e.other <= -3;
+  const same = cell.choices[0][0].replace(/[+#]$/, "") === san.replace(/[+#]$/, "");
+
+  // A wrong pawn file or castling side can stay legal for dozens of turns.
+  if (san.startsWith("O-") && list.some(c =>
+      c.move !== result.move && c.move.san.startsWith("O-"))) return false;
+  if (/^[a-h][1-8]$/.test(san) && !strongLine &&
+      (policy < 0.05 || e.alternatives.some(a =>
+        a.san !== san && a.san.length === 2 && a.san[1] === san[1] && a.score > -2)))
+    return false;
+  if (top && e.confident && p > 0.004 &&
+      (policy >= 0.04 || (same && cell.choices[0][1] > 0.6))) return true;
+
+  // Weaker ink needs a clear margin from the sequence search. Never
+  // authorize a move solely because the chess model considers it likely.
+  if (!(e.future >= -0.5) || !(result.margin >= 1.9)) return false;
+  if (!top) return strongLine && policy > 0.06 && p > 0.008;
+  if (san.startsWith("R") && !strongLine && lead < 4) return false;
+  if (strongLine && p > 0.001 && policy > 0.04) return true;
+  if (p > 0.0002 && policy > 0.6 && lead > 10 && result.margin >= 3) return true;
+  return lead >= 1.5 && (
+    (p >= 0.012 && (policy > 0.09 || (same && policy > 0.04))) ||
+    (result.margin >= 2.4 && p >= 0.001 && policy > 0.17)
+  );
+}
 function* decide(cells, i, fen) {
   const result = yield* readMove(cells, i, fen);
   const cell = cells[i];
@@ -4127,13 +4186,19 @@ function* decide(cells, i, fen) {
   const list = ranked(cell, fen);
   if (rookConflict(cell, list, result.move.san)) result.confident = false;
   yield* checkReply(cells, i, list, result);
-  if (cell.readerVersion === 12 && typeof ScorePolicy === "function") {
+  let prior;
+  if ((cell.readerVersion === 12 || cell.balanced) && typeof ScorePolicy === "function") {
     yield i;
-    const prior = ScorePolicy(fen, new Chess(fen).moves({ verbose: true }));
-    pencilDecision(cell, list, result, prior);
+    prior = ScorePolicy(fen, new Chess(fen).moves({ verbose: true }));
+    if (cell.readerVersion === 12) pencilDecision(cell, list, result, prior);
   }
   if (cell.strictReview) {
     checkPiece(cells, i, list, result);
+    if (cell.balanced && prior) {
+      reviewRook(result, list);
+      result.confident = supportedReading(cell, result, list, prior);
+      return result;
+    }
     const best = list[0], second = list[1];
     // Short pawn readings have only a single letter identifying the file.
     const pawn = /^[a-h][1-8]$/.test(result.move.san);
@@ -4158,12 +4223,13 @@ function* cachedDecision(cells, i, fen) {
     prev &&
     prev.fen === fen &&
     prev.check === cell.reviewAll &&
+    prev.balanced === cell.balanced &&
     prev.context.length === context.length &&
     context.every((a, k) => a === prev.context[k])
   )
     return prev.result;
   const result = yield* decide(cells, i, fen);
-  verdicts.set(cell, { fen, check: cell.reviewAll, context, result });
+  verdicts.set(cell, { fen, check: cell.reviewAll, balanced: cell.balanced, context, result });
   return result;
 }
 // Only advance a matching,
