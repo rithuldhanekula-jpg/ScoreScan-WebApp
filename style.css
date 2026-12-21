@@ -467,6 +467,41 @@ footer {
 .bar {
   padding: 5px 10px var(--bottom);
 }
+#analysis {
+  flex: none;
+  padding: 0 7px;
+  color: var(--muted);
+  font-weight: 500;
+}
+#analysis::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+#analysis[aria-pressed="true"] {
+  color: var(--rust);
+}
+#analysis[aria-pressed="true"]::before {
+  background: var(--clay);
+  border-color: var(--clay);
+}
+.evaluation {
+  min-width: 0;
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.evaluation strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+#variation {
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
 .speed {
   padding: 0;
   font-variant-numeric: tabular-nums;

@@ -11,12 +11,12 @@ const SheetVision = (() => {
   }
   // Vote for long dark rules with lighter paper on either side. Work in
   // intercept/slope space so successive lines can converge under perspective.
-  function rules({ d, w, h }, horizontal) {
+  function rules({ d, w, h }, horizontal, radiusMin = 1) {
     const across = horizontal ? w : h,
       length = horizontal ? h : w,
       stride = horizontal ? 1 : w,
       step = horizontal ? w : 1;
-    const z = Math.max(1, Math.round(Math.max(w, h) / 530));
+    const z = Math.max(radiusMin, Math.round(Math.max(w, h) / 530));
     const extent = across / 2,
       radius = Math.min(0.26 * across, 0.26 * length);
     const contrast = new Uint8Array(w * h);
@@ -194,7 +194,7 @@ const SheetVision = (() => {
     }
     return best;
   }
-  function detect(image) {
+  function ruledGrid(image) {
     const { w, h } = image;
     const vertical = rules(image, false);
     if (vertical.length && vertical.at(-1).c < w * 0.97)
@@ -212,6 +212,222 @@ const SheetVision = (() => {
     const lines = ys.map((y) => xs.map((x) => cross(x, y)));
     return { lines, panels: (xs.length - 1) / 3, rows: lines.length - 1 };
   }
+  // Some forms print the move number inside White's square. Fit the
+  // five full dividers first, then reserve space for the printed digits.
+  function openColumns(image) {
+    const { w, h } = image;
+    const xs = rules(image, false, 2).filter((x) => x.weight >= 12);
+    // Page edges and folds also vote as long lines. Prefer a narrow rule
+    // with paper on *both* sides throughout the writing area.
+    for (const x of xs) {
+      let high = 0,
+        slope = x.s;
+      for (let k = -50; k <= 50; k++) {
+        const s = k / 300;
+        let sum = 0;
+        for (let j = 0; j < 90; j++) {
+          const y = Math.floor(h * (0.3 + j / 180));
+          const p = Math.round(x.c + s * (y - h / 2));
+          if (p < 4 || p >= w - 4) continue;
+          const a = y * w + p,
+            d = image.d;
+          sum += clamp(
+            Math.min(d[a - 4], d[a + 4]) - Math.min(d[a], d[a - 1], d[a + 1]),
+            0,
+            85,
+          );
+        }
+        if (sum > high) {
+          high = sum;
+          slope = s;
+        }
+      }
+      x.weight = high / 90;
+      x.s = slope;
+    }
+    let best,
+      score = 0;
+    for (const left of xs)
+      for (const right of xs) {
+        const span = right.c - left.c;
+        if (span < w * 0.48) continue;
+        const found = [left];
+        let quality = (span / w) * 15 + left.weight + right.weight;
+        for (const t of [0.265, 0.5, 0.765]) {
+          const near = left.c + span * t;
+          let match,
+            value = 0;
+          for (const x of xs) {
+            const error = Math.abs(x.c - near) / span;
+            const tilt = Math.abs(x.s - mix(left.s, right.s, t));
+            if (error > 0.04 || tilt > 0.055) continue;
+            const fit = x.weight - 590 * error - 100 * tilt;
+            if (fit > value) {
+              value = fit;
+              match = x;
+            }
+          }
+          if (match) found.push(match);
+          quality += value;
+        }
+        if (found.length === 4 && quality > score) {
+          best = [...found, right];
+          score = quality;
+        }
+      }
+    if (!best) return;
+    const support = rowSupport(image, best);
+    const ys = rows(rules(image, true, 2), h, support);
+    if (ys.length === 32) ys.shift();
+    if (ys.length < 16) return;
+    // A bent page has different slopes across the row. Follow the
+    // local rule at each divider instead of treating it as one straight line.
+    const { d } = image;
+    const pitch = (ys.at(-1).c - ys[0].c) / (ys.length - 1);
+    function track(x, y, slope, vertical, reach, radius) {
+      const stride = vertical ? 1 : w,
+        step = vertical ? w : 1;
+      const origin = Math.round(x) + Math.round(y) * w;
+      let peak = 0,
+        delta = 0;
+      for (let off = -radius; off <= radius; off++) {
+        let sum = 0;
+        for (let j = -reach; j <= reach; j++) {
+          if (!vertical && ((x < w * 0.24 && j < 0) || (x > w * 0.76 && j > 0)))
+            continue;
+          const p = origin + j * step + (off + Math.round(j * slope)) * stride;
+          const contrast =
+            Math.min(d[p - 3 * stride], d[p + 3 * stride]) - d[p];
+          if (contrast > 7) sum += Math.min(100, contrast);
+        }
+        const score =
+          sum / (2 * reach + 1) - Math.abs(off) * (vertical ? 0.8 : 2);
+        if (score > peak) {
+          peak = score;
+          delta = off;
+        }
+      }
+      return peak > 7 ? delta : 0;
+    }
+    const lines = ys.map((y) => {
+      const edges = best.map((x) => {
+        const X = (x.c + x.s * (y.c - h / 2 - (y.s * w) / 2)) / (1 - y.s * x.s);
+        const Y = y.c + y.s * (X - w / 2);
+        const dx = track(
+          X,
+          Y,
+          x.s,
+          true,
+          Math.round(pitch * 2),
+          Math.round(pitch * (x === best[0] ? 1.2 : 0.36)),
+        );
+        const dy = track(
+          X + dx,
+          Y,
+          y.s,
+          false,
+          Math.round(pitch * 1.8),
+          Math.floor(pitch * 0.43),
+        );
+        return [(Math.round(X) + dx) / w, (Math.round(Y) + dy) / h];
+      });
+      const inset = (i) =>
+        edges[i].map((a, k) => mix(a, edges[i + 2][k], 0.069));
+      return [
+        edges[0],
+        inset(0),
+        edges[1],
+        edges[2],
+        inset(2),
+        edges[3],
+        edges[4],
+      ];
+    });
+    // Suppress a single spurious dark stroke at an intersection.
+    const source = lines.map((row) => row.map((pt) => pt.slice()));
+    for (const [i, row] of lines.entries()) {
+      const near = [0, 1, 2, 3, 4].map(
+        (k) => clamp(i - 2, 0, lines.length - 5) + k,
+      );
+      for (const [j, pt] of row.entries())
+        for (let axis = 0; axis < 2; axis++) {
+          const center = near
+            .map(
+              (k) => source[k][j][axis] + (axis ? (ys[i].c - ys[k].c) / h : 0),
+            )
+            .sort((a, b) => a - b)[2];
+          const limit = axis ? 1.8 / h : 2.5 / w;
+          if (Math.abs(pt[axis] - center) > limit) pt[axis] = center;
+        }
+    }
+    // Follow each horizontal rule from its center out toward the edges.
+    // A curled corner can be more than half a row below a straight projection.
+    const trace = ys.map((y, i) => {
+      const curve = new Float32Array(w);
+      const start = Math.round(lines[i][3][0] * w);
+      for (const dir of [-1, 1]) {
+        let prev = y.c,
+          drift = dir * y.s;
+        curve[start] = prev;
+        const stride = Math.max(5, Math.round(pitch * 0.5));
+        for (let x = start + dir * stride; x >= 0 && x < w; x += dir * stride) {
+          const expect = prev + drift * stride;
+          let best = expect,
+            peak = 6;
+          for (let d = -3; d <= 3; d++) {
+            const cy = Math.round(expect) + d;
+            let sum = 0;
+            for (let a = -stride; a <= stride; a++) {
+              const p = (cy + Math.round(a * drift * dir)) * w + x + a;
+              const k = image.d;
+              const ink = (k[p - 3 * w] + k[p + 3 * w]) / 2 - k[p];
+              if (ink > 0) sum += Math.min(110, ink);
+            }
+            const merit = sum / (stride * 2 + 1) - Math.abs(cy - expect) * 8;
+            if (merit > peak) {
+              best = cy;
+              peak = merit;
+            }
+          }
+          const slope = clamp((best - prev) / stride, -0.22, 0.22);
+          drift = 0.52 * drift + 0.48 * slope;
+          for (let a = 0; a < stride; a++)
+            curve[x - dir * a] = mix(best, prev, a / stride);
+          prev = best;
+        }
+      }
+      return curve;
+    });
+    for (let i = 0; i < lines.length; i++)
+      for (const xy of lines[i]) {
+        const x = Math.round(xy[0] * w),
+          y = trace[i][x];
+        if (
+          y &&
+          Math.abs(y - xy[1] * h) < pitch * 1.2 &&
+          (!i || y - trace[i - 1][x] > pitch * 0.6) &&
+          (i === lines.length - 1 || trace[i + 1][x] - y > pitch * 0.6)
+        )
+          xy[1] = y / h;
+      }
+    return { lines, panels: 2, rows: lines.length - 1, open: true };
+  }
+  function detect(image) {
+    const grid = ruledGrid(image);
+    if (grid?.panels === 2 && grid.rows === 30) return grid;
+    const open = openColumns(image);
+    if (open?.rows !== 30) return grid;
+    const valid = open.lines.every((row, i) =>
+      row.every(
+        ([x, y], j) =>
+          Number.isFinite(x + y) &&
+          (!j || x > row[j - 1][0]) &&
+          (!i || y > open.lines[i - 1][j][1]),
+      ),
+    );
+    return valid ? open : grid;
+  }
+
   function manual(corners, panels, rows) {
     const [tl, tr, bl, br] = corners;
     const interp = (a, b, t) => a.map((x, i) => mix(x, b[i], t));
@@ -228,7 +444,7 @@ const SheetVision = (() => {
     });
     return { lines, panels, rows };
   }
-  function crop(image, top, bot, col, start, end) {
+  function crop(image, top, bot, col, start, end, pencil = false) {
     const { w, h, d } = image;
     const a = top[col],
       b = top[col + 1],
@@ -260,7 +476,9 @@ const SheetVision = (() => {
     };
     const paper = quantile(0.75),
       dark = quantile(0.025);
-    const scale = Math.max(50, paper - dark);
+    const scale = pencil
+      ? Math.max(29, paper - quantile(0.065))
+      : Math.max(50, paper - dark);
     for (let i = 0; i < ink.length; i++)
       ink[i] = clamp(((paper - ink[i]) / scale - 0.09) / 0.91, 0, 1);
     // Strip only the table edges and dense border strokes.
@@ -270,7 +488,7 @@ const SheetVision = (() => {
       if (
         y === 0 ||
         y === H - 1 ||
-        ((y < H * 0.23 || y >= H * 0.77) && n > W * 0.45)
+        ((y < H * 0.23 || y >= H * 0.77) && n > W * (pencil ? 0.32 : 0.45))
       )
         ink.fill(0, y * W, (y + 1) * W);
     }
@@ -279,6 +497,43 @@ const SheetVision = (() => {
       for (let y = 0; y < H; y++) n += ink[y * W + x] > 0.35;
       if (x === 0 || n > H * 0.64)
         for (let y = 0; y < H; y++) ink[y * W + x] = 0;
+    }
+    return { ink, W, H };
+  }
+  function liftPencil({ ink, W, H }) {
+    // Estimate ink strength after removing the printed grid. Faint pencil
+    // otherwise disappears behind much darker lines in the histogram.
+    const middle = [];
+    for (let y = 2; y < H - 2; y++)
+      for (let x = 2; x < W - 3; x++) middle.push(ink[y * W + x]);
+    middle.sort((a, b) => b - a);
+    const level = Math.max(
+      0.16,
+      middle[Math.floor(middle.length * 0.042)] || 0,
+    );
+    for (let y = 0; y < H; y++) {
+      let n = 0;
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        ink[i] = clamp((ink[i] - 0.035) / level, 0, 1);
+        if (ink[i] > 0.32) n++;
+      }
+      if ((y < 0.2 * H || y >= 0.8 * H) && n > W * 0.35)
+        ink.fill(0, y * W, (y + 1) * W);
+    }
+    // Trim a clock digit or vertical rule separated by a large blank gap.
+    let first = -1,
+      prev = -1;
+    for (let x = 0; x < W; x++) {
+      let count = 0;
+      for (let y = 0; y < H; y++) if (ink[y * W + x] > 0.35) count++;
+      if (!count) continue;
+      if (prev >= 0 && x - prev > H * 0.56 && prev - first > H * 0.38) {
+        for (let y = 0; y < H; y++) ink.fill(0, y * W + x, (y + 1) * W);
+        break;
+      }
+      if (first < 0) first = x;
+      prev = x;
     }
     return { ink, W, H };
   }
@@ -379,7 +634,15 @@ const SheetVision = (() => {
         const box = [left, up, Math.max(...X) - left, Math.max(...Y) - up];
         for (let s = 0; s < 2; s++) {
           const col = p * 3 + s + 1;
-          const move = crop(image, top, bot, col, 0, clocks ? 0.645 : 0.975);
+          const move = crop(
+            image,
+            top,
+            bot,
+            col,
+            0,
+            clocks ? 0.645 : 0.975,
+            grid.open,
+          );
           // Clocks can encroach on the middle of a column. Try both crops without
           // changing the move image or row alignment.
           const time = clocks
@@ -390,6 +653,11 @@ const SheetVision = (() => {
             : null;
           turns.push({
             move,
+            alternate: grid.open
+              ? liftPencil(
+                  crop(image, top, bot, col, 0, clocks ? 0.595 : 0.975, true),
+                )
+              : null,
             time,
             box,
             n: p * rows + r + 1,

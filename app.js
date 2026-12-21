@@ -270,7 +270,7 @@ async function scan(local = false) {
     meta = { Result: "*" };
   let worker;
   const workerForScan = () =>
-    (worker ||= new Worker("./scan-worker.js?v=11", { type: "module" }));
+    (worker ||= new Worker("./scan-worker.js?v=13", { type: "module" }));
   const status = (s, info = "Keep ScoreScan open while it reads your sheet.") =>
     dialog(
       `<div class="spinner"></div><h2 id="scan-status">${esc(s)}</h2><p>${esc(info)}</p>${button("cancel", "Cancel scan", null, "wide")}`,
@@ -473,6 +473,137 @@ function followTurn(flow, previousScroll) {
     Math.min(top, Math.max(previousScroll, bottom - history.clientHeight)),
   );
 }
+// A single optional Stockfish worker per open game. It only sees the
+// position. Wait for bestmove before sending a new search to the worker.
+function createAnalysis() {
+  let worker, ready, running, wanted, last, debounce, timeout;
+  function stop() {
+    clearTimeout(debounce);
+    clearTimeout(timeout);
+    worker?.terminate();
+    worker = running = wanted = last = null;
+    ready = false;
+  }
+  function message(text, variation = "") {
+    const status = $("#evaluation");
+    if (!status) return;
+    status.textContent = text;
+    $("#variation").textContent = variation;
+  }
+  function fail() {
+    stop();
+    message("Stockfish unavailable", "Tap Analysis to retry");
+    const b = $("#analysis");
+    if (b) b.setAttribute("aria-pressed", "false");
+  }
+  function send(command) {
+    worker.postMessage(command);
+  }
+  function start() {
+    if (!ready || running || !wanted || wanted === last?.fen) return;
+    running = wanted;
+    send("position fen " + running);
+    send("go movetime 1400");
+    clearTimeout(timeout);
+    timeout = setTimeout(fail, 12000);
+  }
+  function update(row) {
+    if (row === "uciok") {
+      send("setoption name Hash value 16");
+      send("isready");
+    } else if (row === "readyok") {
+      ready = true;
+      clearTimeout(timeout);
+      start();
+    } else if (row.startsWith("bestmove")) {
+      clearTimeout(timeout);
+      if (running === wanted && last?.fen !== running) {
+        if (!running) return;
+        const move = notation(running, row.split(" ")[1]);
+        if (!move) return fail();
+        last = { fen: running, title: "Stockfish", line: move };
+        message(last.title, move);
+      }
+      running = null;
+      start();
+    } else if (running && running === wanted && row.startsWith("info depth ")) {
+      const score = row.match(/ score (cp|mate) (-?\d+)/);
+      const pv = row.split(" pv ")[1];
+      if (!score || !pv || /upperbound|lowerbound/.test(row)) return;
+      const value = Number(score[2]) * (running.split(" ")[1] === "w" ? 1 : -1);
+      const label =
+        score[1] === "mate"
+          ? (value < 0 ? "−" : "") + "M" + Math.abs(value)
+          : (value > 0 ? "+" : "") + (value / 100).toFixed(2);
+      const title = label + " · Depth " + row.split(" ")[2];
+      const line = notation(running, pv);
+      if (line) {
+        last = { fen: running, title, line };
+        message(title, line);
+      }
+    }
+  }
+  function notation(fen, pv) {
+    const board = new Chess(fen),
+      moves = [];
+    for (const uci of (pv || "").split(" ").slice(0, 5)) {
+      if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) break;
+      try {
+        moves.push(
+          board.move({
+            from: uci.slice(0, 2),
+            to: uci.slice(2, 4),
+            promotion: uci[4],
+          }).san,
+        );
+      } catch {
+        break;
+      }
+    }
+    return moves.join(" ");
+  }
+  function enable() {
+    try {
+      const instance = new Worker("./stockfish/stockfish-19-lite-single.js");
+      worker = instance;
+      instance.onmessage = ({ data }) => {
+        if (worker === instance && typeof data === "string")
+          update(data.trim());
+      };
+      instance.onerror = () => {
+        if (worker === instance) fail();
+      };
+      timeout = setTimeout(fail, 30000);
+      send("uci");
+    } catch {
+      fail();
+      toast("Stockfish could not start. Try again.");
+    }
+  }
+  function show(board, playing) {
+    if (!worker) return;
+    clearTimeout(debounce);
+    const fen = board.fen();
+    const terminal = board.isGameOver();
+    wanted = playing || terminal ? null : fen;
+    if (running && wanted !== running) send("stop");
+    if (terminal) return message(board.isCheckmate() ? "Checkmate" : "Draw");
+    if (playing) return message("Analysis paused", "Pause playback to analyze");
+    if (wanted === last?.fen) return message(last.title, last.line);
+    message(ready ? "Analyzing…" : "Loading Stockfish…");
+    debounce = setTimeout(start, 140);
+  }
+  return {
+    enable,
+    stop,
+    show,
+    get on() {
+      return !!worker;
+    },
+  };
+}
+const analysis = createAnalysis();
+
 function draw() {
   clearTimeout(timer);
   chosen = null;
@@ -481,9 +612,11 @@ function draw() {
   if (!flow.advance) playing = false;
   position = new Chess(index ? line.moves[index - 1].fen : line.start);
   if (activeTab === "scan") return drawScan();
+  const canAnalyze = !game.deletedAt && game.cells.length > 0 && flow.stop === game.cells.length;
+  if (!canAnalyze && analysis.on) analysis.stop();
   const cell = game.cells[index];
   const side = index % 2 ? "Black" : "White";
-  const showRow = !!(!playing && cell && !game.deletedAt && game.pages.length);
+  const showRow = !!(!analysis.on && !playing && cell && !game.deletedAt && game.pages.length);
   app.className =
     "review" +
     (game.pages.length ? " scanned" : "") +
@@ -533,7 +666,9 @@ function draw() {
  <div id="board" aria-label="Chessboard" ${game.deletedAt ? "inert" : ""}></div>
  ${showRow ? '<button id="crop" data-do="photo" aria-label="Enlarge handwritten row"></button>' : ""}
  ${scoreTable(flow)}
- <div class="under" ${entering ? "hidden" : ""}><span id="hint">${game.cells.some((c) => c.singleRead) && !game.deletedAt ? "<small>One reading · Check the moves</small>" : ""}${prompt}</span>
+ <div class="under" ${entering ? "hidden" : ""}><span id="hint" ${analysis.on ? "hidden" : ""}>${game.cells.some((c) => c.singleRead) && !game.deletedAt ? "<small>One reading · Check the moves</small>" : ""}${prompt}</span>
+ ${analysis.on ? '<div class="evaluation" aria-label="Stockfish score from White’s perspective"><strong id="evaluation"></strong><div id="variation"></div></div>' : ""}
+ ${canAnalyze ? `<button id="analysis" data-do="analysis" aria-label="Stockfish analysis" aria-pressed="${analysis.on}">Analysis</button>` : ""}
  ${canPlay ? button("play", playing ? "Pause" : flow.finished ? "Restart" : "Play", playing ? "pause" : flow.finished ? "restart" : "play", "solo") : ""}
  ${photo ? button("photo", "View scoresheet", "photo", "solo") : ""}
  </div>
@@ -544,6 +679,7 @@ function draw() {
  ${button("speed", speed + "×", null, "speed")}</footer>`;
 
   paintBoard();
+  analysis.show(position, playing);
   followTurn(flow, scroll);
   const crop = $("#crop");
   if (crop) {
@@ -1034,6 +1170,12 @@ const actions = {
     speed = speed === 8 ? 1 : speed * 2;
     draw();
   },
+  analysis: () => {
+    pause();
+    if (analysis.on) analysis.stop();
+    else analysis.enable();
+    draw();
+  },
   flip: () => {
     flip = !flip;
     draw();
@@ -1240,7 +1382,8 @@ modal.addEventListener("cancel", (e) => {
   actions.cancel();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && playing) {
+  if (document.hidden && (playing || analysis.on)) {
+    analysis.stop();
     pause();
     draw();
   }

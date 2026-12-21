@@ -3893,7 +3893,7 @@ function* readMove(cells, i, fen) {
     list = ranked(cell, fen);
   if (!list.length) return null;
   const canRefine =
-    (cell.readerVersion === 10 || cell.readerVersion === 11) &&
+    [10, 11, 12].includes(cell.readerVersion) &&
     typeof ScorePolicy === "function";
   if (list[0].p < 0.000001 && (!canRefine || !cell.choices?.length))
     return null;
@@ -3993,14 +3993,117 @@ function* checkReply(cells, i, list, result) {
   return result;
 }
 
+// Pencil strokes can disappear along grid lines. Compare legal readings
+// that preserve the visible piece or destination. Context may change a
+// suggestion, but never grant it automatic playback.
+function pencilDecision(cell, list, result, prior) {
+  const word = result.move.san;
+  const piece = (s) => s.match(/^[KQRBNO]/)?.[0] || "pawn";
+  const dest = (s) => s.replace(/[+#]$/, "").slice(-2);
+  const origin = (s) => /^[KQRBN][a-h1-8]x?[a-h][1-8]/.test(s);
+  const rankSeen = (s) =>
+    cell.choices.some(
+      ([raw, weight]) => weight >= 0.01 && dest(raw).at(-1) === dest(s).at(-1),
+    );
+  const candidates = list.map((c) => ({
+    ...c,
+    san: c.move.san,
+    prior: prior.get(c.move.san),
+  }));
+  const [ink, second] = candidates;
+  const current = candidates.find((c) => c.move === result.move);
+  const likely = candidates.reduce((a, b) => (a.prior >= b.prior ? a : b));
+  const raw = cell.choices[0]?.[0] || "";
+  const castle = word.startsWith("O-");
+  const p = current.prior;
+  const samePiece = (s) => piece(s) === piece(word);
+  const aligned = (s) => samePiece(s) || dest(s) === dest(word);
+  // A missing capture sign alone is insufficient to change the destination.
+  const alternatives = candidates.filter((c) => {
+    if (origin(c.san) || c.prior <= Math.max(0.1, 3 * p)) return false;
+    if (
+      c.san.includes("x") !== word.includes("x") &&
+      !(c.san.includes("x") && raw.includes("x") && raw.replace("x", "") !== word)
+    )
+      return false;
+    if (!rankSeen(c.san) && c.p <= 0.02) return false;
+    if (p > 0.03 && current.p > 0.25 && c.p < current.p * 0.1) return false;
+    return (
+      aligned(c.san) || p < 0.005 || (c.san.includes("x") && raw.includes("x"))
+    );
+  });
+  const support = (c) => c.prior * (0.05 + Math.sqrt(c.p));
+  const alt = alternatives.sort((a, b) => support(b) - support(a))[0];
+  let pick;
+  if (alt && p < 0.08 && (current.p < 0.7 || castle)) pick = alt;
+  // Respect a clear glyph when the initial lookahead favored an unlikely
+  // reading, particularly a pawn mistaken for a piece or a missed capture.
+  else if (ink.p > 0.9 && ink.prior > 0.1 && current.p < 0.1) pick = ink;
+  else if (ink.p > current.p && ink.prior > 0.4) pick = ink;
+  else if (ink.p > 0.2 && ink.prior > 1.6 * p && samePiece(ink.san)) pick = ink;
+  else if (
+    ink.p > Math.max(0.02, current.p * 5) &&
+    ink.san[0] === raw[0] &&
+    ((p < 0.1 &&
+      (dest(ink.san) === dest(word) ||
+        word.slice(0, -1) === ink.san.slice(0, -1))) ||
+      (current.p < 0.001 && ink.p < 0.05 && word.includes("x")))
+  )
+    pick = ink;
+  else if (
+    likely.prior > 0.4 &&
+    p < 0.1 &&
+    current.p < 0.01 &&
+    likely.san.endsWith("+")
+  )
+    pick = likely;
+  else if (
+    origin(likely.san) &&
+    cell.choices.some(([s, w]) => w > 0.01 && dest(s) === dest(likely.san)) &&
+    ink.p < 0.03 &&
+    !word.includes("x")
+  )
+    pick = likely;
+  else if (
+    likely.prior > 0.13 &&
+    samePiece(likely.san) &&
+    dest(word).at(-1) === dest(likely.san).at(-1) &&
+    likely.p > 0.1 &&
+    likely.prior > p * 1.5
+  )
+    pick = likely;
+  if (pick && pick.move !== result.move) {
+    result.confident = false;
+    result.move = pick.move;
+    result.options = [
+      pick.move.san,
+      ...result.options.filter((s) => s !== pick.move.san),
+    ].slice(0, 4);
+  }
+  if (
+    p < 0.05 ||
+    current.p < 0.15 ||
+    second?.p > 0.2 * current.p ||
+    (castle && candidates.filter((c) => samePiece(c.san)).length > 1)
+  )
+    result.confident = false;
+  return result;
+}
+
 function* decide(cells, i, fen) {
   const result = yield* readMove(cells, i, fen);
   const cell = cells[i];
   // Preserve the review order of scans saved by earlier versions.
-  if (!result || cell.readerVersion !== 11) return result;
+  if (!result || ![11, 12].includes(cell.readerVersion)) return result;
   const list = ranked(cell, fen);
   if (rookConflict(cell, list, result.move.san)) result.confident = false;
-  return yield* checkReply(cells, i, list, result);
+  yield* checkReply(cells, i, list, result);
+  if (cell.readerVersion === 12 && typeof ScorePolicy === "function") {
+    yield i;
+    const prior = ScorePolicy(fen, new Chess(fen).moves({ verbose: true }));
+    return pencilDecision(cell, list, result, prior);
+  }
+  return result;
 }
 
 // A replay can run many times for the same position. Reuse the verdict

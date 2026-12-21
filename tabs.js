@@ -40,6 +40,7 @@ function reviewedCells(g) {
 // Keep a manual board while browsing other tabs. Opening it in the full
 // editor hands ownership to Games so a stale undo cannot undo later edits.
 function leaveBoard(next, opening) {
+  if (analysis.on) analysis.stop();
   if (
     activeTab === "scan" &&
     game &&
@@ -246,7 +247,7 @@ function settingsTab() {
  ${row("how", "How scanning works")}
  ${row("shareapp", "Share ScoreScan")}
  ${row("credits", "Credits and licenses")}
- <div class="setting">Version<span>1.2.2</span></div>
+ <div class="setting">Version<span>1.3.0</span></div>
  </section>${navigation("settings")}`;
 }
 function preference(id) {
@@ -287,7 +288,7 @@ function how() {
 function credits() {
   dialog(
     heading("Credits and licenses") +
-      `<p>Neural Chess v3.1-nano by Peter Baer · <a href="./reader/NEURAL-CHESS.txt" target="_blank">Credits and license</a></p><p>Chess OCR BiLSTM by Gerhard Trippen · <a href="./reader/MODEL.txt" target="_blank">Model and license</a></p><p>ONNX Runtime Web · <a href="./reader/LICENSE-ORT.txt" target="_blank">License</a> · <a href="./reader/NOTICES-ORT.txt" target="_blank">Notices</a></p><p>mpchess pieces by Maxime Chupin via Lichess. <a href="./mpchess/NOTICE.txt" target="_blank">Credits</a> · <a href="./mpchess/GPL-3.0.txt" target="_blank">GPL v3+</a></p>
+      `<p>Stockfish 19 Lite · Stockfish developers and Stockfish.js by Chess.com · <a href="./stockfish/GPL-3.0.txt" target="_blank">GPL v3</a> · <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener noreferrer">Corresponding source and build instructions</a></p><p>Neural Chess v3.1-nano by Peter Baer · <a href="./reader/NEURAL-CHESS.txt" target="_blank">Credits and license</a></p><p>Chess OCR BiLSTM by Gerhard Trippen · <a href="./reader/MODEL.txt" target="_blank">Model and license</a></p><p>ONNX Runtime Web · <a href="./reader/LICENSE-ORT.txt" target="_blank">License</a> · <a href="./reader/NOTICES-ORT.txt" target="_blank">Notices</a></p><p>mpchess pieces by Maxime Chupin via Lichess. <a href="./mpchess/NOTICE.txt" target="_blank">Credits</a> · <a href="./mpchess/GPL-3.0.txt" target="_blank">GPL v3+</a></p>
  <p><a href="./newsreader-license.txt" target="_blank">Newsreader font license</a></p>
  <p><a href="./CHESS-LICENSE.txt" target="_blank">chess.js license</a></p>`,
   );

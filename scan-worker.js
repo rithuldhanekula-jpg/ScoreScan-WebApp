@@ -1,6 +1,6 @@
 // Keep the model isolated from app storage. This worker gets cropped cells only.
 import * as ort from "./reader/ort.js";
-import "./vision.js?v=10";
+import "./vision.js?v=13";
 import "./recognize.js?v=10";
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;
@@ -72,6 +72,14 @@ async function predict(session, values, signals) {
     output?.dispose();
   }
 }
+function combineViews(left, right) {
+  if (!left.length) return right;
+  if (!right.length) return left;
+  const weight = new Map();
+  for (const [s, p] of [...left, ...right])
+    weight.set(s, (weight.get(s) || 0) + p / 2);
+  return [...weight].sort((a, b) => b[1] - a[1]).slice(0, 10);
+}
 self.onmessage = async ({ data }) => {
   try {
     runtime ||= initialize();
@@ -81,13 +89,22 @@ self.onmessage = async ({ data }) => {
     for (const [i, turn] of data.entries()) {
       const values = SheetVision.tensor(turn.move);
       const signals = [];
-      const choices = values ? await predict(session, values, signals) : [];
+      let choices = values ? await predict(session, values, signals) : [];
       if (values && (choices[0]?.[1] ?? 0) < 0.96)
         await predict(session, sharpen(values), signals);
+      if (turn.alternate) {
+        const alt = SheetVision.tensor(turn.alternate);
+        if (alt) {
+          const additional = [];
+          const words = await predict(session, alt, additional);
+          choices = combineViews(choices, words);
+          signals.push(...additional);
+        }
+      }
       cells.push({
         ...LocalReader.cell(turn, choices, times[i]),
         signals,
-        readerVersion: 11,
+        readerVersion: turn.alternate ? 12 : 11,
       });
       self.postMessage({ progress: i + 1 });
     }
