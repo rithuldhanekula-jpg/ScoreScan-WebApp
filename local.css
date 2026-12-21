@@ -16,7 +16,7 @@ dialog.alignment p {
 .grid-preview img {
   display: block;
   max-width: 100%;
-  max-height: clamp(180px, calc(100dvh - 510px), 38dvh);
+  max-height: 48dvh;
   pointer-events: none;
 }
 .grid-preview canvas {
@@ -24,7 +24,23 @@ dialog.alignment p {
   inset: 0;
   width: 100%;
   height: 100%;
-  touch-action: none;
+  touch-action: manipulation;
+  cursor: crosshair;
+}
+.alignment .nudge {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) repeat(4,44px);
+  gap: 2px;
+}
+.nudge button {
+  font-size: 20px;
+  border: 1px solid var(--line);
+}
+.nudge select {
+  min-width: 0;
+  padding-inline: 4px;
+  font-size: 16px;
 }
 .alignment-fields {
   display: grid;

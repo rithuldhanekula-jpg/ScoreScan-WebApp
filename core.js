@@ -4090,6 +4090,35 @@ function pencilDecision(cell, list, result, prior) {
   return result;
 }
 
+// The next two turns can reveal the wrong piece on the right square.
+// A context-based substitution is always offered for review.
+function checkPiece(cells, i, list, result) {
+  const reply = cells[i + 1], follow = cells[i + 2];
+  if (!reply?.signals?.length || !follow?.signals?.length) return;
+  const square = s => s.replace(/[+#]$/, "").slice(-2);
+  const san = result.move.san;
+  if (!/^[KQRBN]/.test(san)) return;
+  const alternatives = list.filter(c => c.move !== result.move &&
+    /^[KQRBN]/.test(c.move.san) && square(c.move.san) === square(san));
+  if (!alternatives.length) return;
+  function support(move) {
+    const next = ranked(reply, move.fen)[0];
+    if (!next || next.p < 0.06) return 0;
+    return ranked(follow, next.move.fen)[0]?.p || 0;
+  }
+  if (support(result.move) >= 0.04) return;
+  const fits = alternatives.filter(c => support(c.move) >= 0.1);
+  if (fits.length !== 1) return;
+  result.confident = false;
+  result.move = fits[0].move;
+  result.options = [result.move.san, ...result.options.filter(s => s !== result.move.san)].slice(0, 4);
+}
+function clearInk(choices, san, threshold) {
+  const [[word, weight] = [], second] = choices || [];
+  if (!word || !(weight >= threshold) || weight < (second?.[1] || 0) * 4)
+    return false;
+  return word.replaceAll("0", "O") === san;
+}
 function* decide(cells, i, fen) {
   const result = yield* readMove(cells, i, fen);
   const cell = cells[i];
@@ -4101,7 +4130,18 @@ function* decide(cells, i, fen) {
   if (cell.readerVersion === 12 && typeof ScorePolicy === "function") {
     yield i;
     const prior = ScorePolicy(fen, new Chess(fen).moves({ verbose: true }));
-    return pencilDecision(cell, list, result, prior);
+    pencilDecision(cell, list, result, prior);
+  }
+  if (cell.strictReview) {
+    checkPiece(cells, i, list, result);
+    const best = list[0], second = list[1];
+    // Short pawn readings have only a single letter identifying the file.
+    const pawn = /^[a-h][1-8]$/.test(result.move.san);
+    if (cell.reviewAll || result.move !== best.move ||
+        !clearInk(cell.choices, result.move.san, pawn ? 0.96 : 0.72) ||
+        best.p < 0.45 || best.p < (second?.p || 0) * 12 ||
+        best.probs.some((p, k) => p < 0.12 || list.some(c => c.probs[k] > p)))
+      result.confident = false;
   }
   return result;
 }
@@ -4164,7 +4204,7 @@ function* localSteps(cells) {
     const { move, p, word } = suggestions[0];
     const confident =
       c.manual ||
-      (!c.reviewAll &&
+      (!c.reviewAll && !c.strictReview &&
         word === readings[0][0] &&
         move.san === word &&
         p >= 0.96);
@@ -4193,6 +4233,13 @@ function* solveSteps(cells) {
     moves = [];
   for (const [i, d] of decisions.entries()) {
     if (!d.proposed) break;
+    const cell = cells[i];
+    if (cell.strictReview && !cell.manual &&
+        (cell.reviewAll || cell.singleRead || cell.uncertain ||
+         ![cell.a, cell.b].every(r => r?.move === d.proposed && !r.doubt) ||
+         !clearInk(cell.proof, d.proposed, 0.45))) {
+      d.reasons.push("Check handwriting");
+    }
     const options = d.reasons.length
       ? game
           .moves()

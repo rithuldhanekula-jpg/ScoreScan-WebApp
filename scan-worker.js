@@ -1,6 +1,6 @@
 // Keep the model isolated from app storage. This worker gets cropped cells only.
 import * as ort from "./reader/ort.js";
-import "./vision.js?v=13";
+import "./vision.js?v=14";
 import "./recognize.js?v=10";
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;
@@ -90,7 +90,7 @@ self.onmessage = async ({ data }) => {
       const values = SheetVision.tensor(turn.move);
       const signals = [];
       let choices = values ? await predict(session, values, signals) : [];
-      if (values && (choices[0]?.[1] ?? 0) < 0.96)
+      if (!turn.verifyOnly && values && (choices[0]?.[1] ?? 0) < 0.96)
         await predict(session, sharpen(values), signals);
       if (turn.alternate) {
         const alt = SheetVision.tensor(turn.alternate);
@@ -106,7 +106,7 @@ self.onmessage = async ({ data }) => {
         signals,
         readerVersion: turn.alternate ? 12 : 11,
       });
-      self.postMessage({ progress: i + 1 });
+      self.postMessage({ progress: i + 1, proof: turn.verifyOnly ? choices.slice(0, 2) : undefined });
     }
     self.postMessage({ cells });
   } catch (err) {

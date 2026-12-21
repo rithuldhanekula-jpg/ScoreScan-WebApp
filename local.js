@@ -35,7 +35,7 @@ function scanWorker(worker, turns, signal, progress) {
         return;
       }
       reset();
-      progress(data.progress);
+      progress(data.progress, data.proof);
     };
     reset();
     worker.postMessage(turns);
@@ -56,8 +56,13 @@ function lastWritten(turns) {
   // A signature sometimes touches the bottom of an otherwise blank column.
   // Expose the proposed end on the preview so the user can override it.
   let last = turns.findLastIndex((t) => t.ink);
-  if (last > 6 && !turns.slice(last - 5, last).some((t) => t.ink))
-    last = turns.findLastIndex((t, i) => i < last && t.ink);
+  while (last > 6) {
+    const start = turns[last - 1].ink ? last - 1 : last;
+    if (turns.slice(start - 3, start).some(t => t.ink)) break;
+    const prior = turns.findLastIndex((t, i) => i < start && t.ink);
+    if (prior < 0) break;
+    last = prior;
+  }
   return last + 1;
 }
 function alignSheet(jpg, image, found, signal, pageNo) {
@@ -77,13 +82,17 @@ function alignSheet(jpg, image, found, signal, pageNo) {
       );
     let grid = original,
       corners,
-      active = -1,
+      active = 0,
       turns;
     const page = files.length > 1 ? " · " + pageNo + "/" + files.length : "";
     dialog(
       heading("Check grid" + page, "cancel") +
-        `<p>${found ? "Check the lines." : "Grid unclear. Align the corners before reading."} Drag the dots around the numbered rows. Include the numbers and leave out the headings.</p>
+        `<p>Select a corner and tap its position on the photo. Use the arrows for small adjustments. Include row numbers, skip headings.</p>
     <div class="grid-preview"><img id="sheet-preview" src="${jpg}" alt="Scoresheet"><canvas id="grid-overlay" width="${image.w}" height="${image.h}" aria-label="Grid alignment"></canvas></div>
+    <div class="nudge">
+     <select id="corner" aria-label="Corner to adjust"><option>Top left</option><option>Top right</option><option>Bottom left</option><option>Bottom right</option></select>
+     <button data-step="0" aria-label="Move left">←</button><button data-step="1" aria-label="Move up">↑</button><button data-step="2" aria-label="Move down">↓</button><button data-step="3" aria-label="Move right">→</button>
+    </div>
     <div class="alignment-fields">
      <label>Columns<select id="panels"><option value="1">1 pair</option><option value="2">2 pairs</option></select></label>
      <label>Rows per pair<input type="number" id="rows" inputmode="numeric" min="1" max="100"></label>
@@ -106,6 +115,12 @@ function alignSheet(jpg, image, found, signal, pageNo) {
       sideInput = $("#last-side"),
       times = $("#time-column");
     const note = $("#alignment-note");
+    const corner = $("#corner");
+    $("#verify-all").checked = preferences.review === "all";
+    corner.onchange = () => {
+      active = corner.selectedIndex;
+      render();
+    };
     const abort = () => {
       reject(Error("Cancelled"));
     };
@@ -136,10 +151,10 @@ function alignSheet(jpg, image, found, signal, pageNo) {
         path([a, b, d, c, a]);
         ctx.fill();
       }
-      for (const [x, y] of corners) {
+      for (const [i, [x, y]] of corners.entries()) {
         ctx.beginPath();
-        ctx.arc(x * w, y * h, 7 * unit, 0, Math.PI * 2);
-        ctx.fillStyle = "#d9622b";
+        ctx.arc(x * w, y * h, (i === active ? 10 : 6) * unit, 0, Math.PI * 2);
+        ctx.fillStyle = i === active ? "#d9622b" : "#1a1a1a";
         ctx.fill();
         ctx.strokeStyle = "#fff";
         ctx.stroke();
@@ -183,34 +198,32 @@ function alignSheet(jpg, image, found, signal, pageNo) {
         Math.max(0, Math.min(1, (e.clientY - box.top) / box.height)),
       ];
     }
-    overlay.onpointerdown = (e) => {
-      if (!e.isPrimary) return;
-      const [x, y] = point(e);
-      active = corners.findIndex(
-        ([a, b]) =>
-          Math.hypot(
-            (x - a) * overlay.clientWidth,
-            (y - b) * overlay.clientHeight,
-          ) < 36,
-      );
-      if (active !== -1) overlay.setPointerCapture(e.pointerId);
-    };
-    overlay.onpointermove = (e) => {
-      if (active === -1 || !e.isPrimary) return;
-      const p = point(e);
-      if (
-        (p[0] - corners[active ^ 1][0]) * (active % 2 ? 1 : -1) < 0.2 ||
-        (p[1] - corners[active ^ 2][1]) * (active < 2 ? -1 : 1) < 0.12
-      )
+    function place(p) {
+      const old = corners[active];
+      if (p.some(n => n < 0 || n > 1) ||
+          (p[0] - corners[active ^ 1][0]) * (active % 2 ? 1 : -1) < 0.2 ||
+          (p[1] - corners[active ^ 2][1]) * (active < 2 ? -1 : 1) < 0.12) {
+        note.textContent = "Choose the matching corner first.";
         return;
+      }
+      // Preserve the detected curvature and column widths when nudging.
+      grid = { ...grid, lines: grid.lines.map((row, i) =>
+        row.map(([x, y]) => {
+          const u = (x - row[0][0]) / (row.at(-1)[0] - row[0][0]);
+          const v = i / grid.rows;
+          const k = (active % 2 ? u : 1-u) * (active < 2 ? 1-v : v);
+          return [x + k * (p[0] - old[0]), y + k * (p[1] - old[1])];
+        })) };
       corners[active] = p;
-      grid = SheetVision.manual(corners, grid.panels, grid.rows);
-      render();
-    };
-    overlay.onpointerup = overlay.onpointercancel = () => {
-      if (active !== -1) update();
-      active = -1;
-    };
+      update();
+    }
+    overlay.onclick = e => place(point(e));
+    for (const [i, [dx, dy]] of [[-1,0],[0,-1],[0,1],[1,0]].entries()) {
+      $('[data-step="' + i + '"]').onclick = () => {
+        const [x, y] = corners[active];
+        place([x + dx / overlay.clientWidth, y + dy / overlay.clientHeight]);
+      };
+    }
     $('[data-align="reset"]').onclick = reset;
     $('[data-align="read"]').onclick = () => {
       if (!rowInput.value || !rowInput.validity.valid) {
@@ -235,6 +248,46 @@ function alignSheet(jpg, image, found, signal, pageNo) {
     reset();
   });
 }
+function findTable(im) {
+  const grid = SheetVision.detect(sheetPixels(im, 850));
+  if (grid?.reliable || Math.max(im.naturalWidth, im.naturalHeight) <= 850)
+    return grid;
+  const retry = SheetVision.detect(sheetPixels(im, 1280));
+  return retry?.reliable ? retry : grid || retry;
+}
+function automaticTurns(image, grid) {
+  if (!grid?.reliable) return null;
+  const all = SheetVision.extract(image, grid, true);
+  const count = lastWritten(all);
+  const turns = all.slice(0, count);
+  if (count < 4 || !turns[0].ink || !turns[count-2].ink ||
+      turns.filter(t => t.ink).length < count * 0.9) return null;
+  return turns;
+}
+// Independent visual check for Gemini. A missed row, an unavailable
+// worker or a timeout means review, never an inferred confirmation.
+async function scanEvidence(file, signal, workerForScan, readings) {
+  const url = URL.createObjectURL(file);
+  let turns;
+  try {
+    const im = await imageFrom(url);
+    if (signal.aborted) return null;
+    const grid = findTable(im);
+    if (!grid?.reliable) return null;
+    turns = automaticTurns(sheetPixels(im, 2450), grid);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  if (!turns || signal.aborted) return null;
+  for (const turn of turns) {
+    turn.time = turn.alternate = null;
+    turn.verifyOnly = true;
+  }
+  readings.length = turns.length;
+  return scanWorker(workerForScan(), turns, signal, (n, proof) => {
+    readings[n - 1] = proof;
+  });
+}
 async function readLocal(file, signal, status, pageNo, workerForScan) {
   const url = URL.createObjectURL(file);
   let image, jpg, grid;
@@ -242,18 +295,16 @@ async function readLocal(file, signal, status, pageNo, workerForScan) {
     const im = await imageFrom(url);
     if (signal.aborted) throw Error("Cancelled");
     jpg = renderPhoto(im, [0, 0, 1, 1], 2100, 0.92);
-    grid = SheetVision.detect(sheetPixels(im, 850));
+    grid = findTable(im);
     image = sheetPixels(im, 2450);
   } finally {
     URL.revokeObjectURL(url);
   }
-  const { turns, reviewAll } = await alignSheet(
-    jpg,
-    image,
-    grid,
-    signal,
-    pageNo,
-  );
+  const auto = preferences.alignment === "check" ? null : automaticTurns(image, grid);
+  if (auto && !defaults) for (const t of auto) t.time = null;
+  const { turns, reviewAll } = auto
+    ? { turns: auto, reviewAll: preferences.review === "all" }
+    : await alignSheet(jpg, image, grid, signal, pageNo);
   if (signal.aborted) throw Error("Cancelled");
   status(
     "Loading the on-device reader",

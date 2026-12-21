@@ -168,6 +168,16 @@ const options = {
     values: { local: "On device · Beta", gemini: "Gemini" },
     help: "On device reads English chess notation on ruled sheets without an API key. The first download is about 23 MB. Gemini sends photos to Google using your own key and can read more layouts.",
   },
+  review: {
+    title: "Move review",
+    values: { strong: "Pause on uncertainty", all: "Review every move" },
+    help: "Only strongly supported readings play automatically. With Gemini, both readings must agree with an independent check on your device (about 23 MB on first use). If that check is unavailable, review each move.",
+  },
+  alignment: {
+    title: "Scoresheet grid",
+    values: { auto: "Automatic", check: "Check before scan" },
+    help: "Automatic skips alignment on clear two-column sheets. Choose Check before scan to adjust the last move or scan a sheet without a clock column.",
+  },
   quality: {
     title: "Scan quality",
     values: { standard: "Standard", detail: "High detail" },
@@ -235,6 +245,8 @@ function settingsTab() {
  <section><h2>Scanning</h2>
  <label class="setting">Include clock times<input type="checkbox" data-clocks role="switch" ${defaults ? "checked" : ""}></label>
  ${pref("reader")}
+ ${pref("review")}
+ ${preferences.reader === "local" ? pref("alignment") : ""}
  ${preferences.reader === "gemini" ? pref("quality") : ""}
  ${preferences.reader === "gemini" || hasSavedKey || key ? row("settings", "Gemini API key", hasSavedKey ? "Saved" : key ? "This session" : "Set up") : ""}
  </section>
@@ -247,7 +259,7 @@ function settingsTab() {
  ${row("how", "How scanning works")}
  ${row("shareapp", "Share ScoreScan")}
  ${row("credits", "Credits and licenses")}
- <div class="setting">Version<span>1.3.0</span></div>
+ <div class="setting">Version<span>1.4.0</span></div>
  </section>${navigation("settings")}`;
 }
 function preference(id) {
@@ -277,7 +289,7 @@ function how() {
   dialog(
     heading("How scanning works") +
       `<p>Photograph the whole sheet in even light. Include the move numbers and keep the page flat. For multiple pages, select photos in game order.</p>
- <p>On device (beta) works without a key. Use a ruled sheet with a move number and White and Black columns, in one or two pairs. Check that the grid follows every row and the last move is correct. The reader works best with clear English notation. The reader compares the handwriting with legal moves and later rows. A small chess model helps rank close matches. Clock estimates use neighboring times and need your approval before export. This can take longer. It can still mistake one legal move for another. Choose Review every move for a full check.</p>
+ <p>On device (beta) works without a key. Use a ruled sheet with a move number and White and Black columns, in one or two pairs. Clear grids are detected automatically. To adjust corners or the final turn, choose Check before scan in Settings. The reader works best with clear English notation. The reader compares the handwriting with legal moves and later rows. A small chess model helps rank close matches. Clock estimates use neighboring times and need your approval before export. This can take longer. It can still mistake one legal move for another. Choose Review every move for a full check.</p>
  <p>For handwritten whole minutes, keep Times written beside moves on. Local clock estimates stay out of PGN until you check and save them in Export. Enter game details yourself.</p>
  <p>Gemini is optional. When you select Gemini, ScoreScan sends the photo and strips to Google with your key in two requests per page. Your Gemini quota and rates apply.</p>
  <p>The scanner skips player names and ratings. You can cover those on the sheet before taking a photo. Add them later in Details.</p>

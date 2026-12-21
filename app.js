@@ -268,9 +268,9 @@ async function scan(local = false) {
   let cells = [],
     pages = [],
     meta = { Result: "*" };
-  let worker;
+  let worker, check;
   const workerForScan = () =>
-    (worker ||= new Worker("./scan-worker.js?v=13", { type: "module" }));
+    (worker ||= new Worker("./scan-worker.js?v=14", { type: "module" }));
   const status = (s, info = "Keep ScoreScan open while it reads your sheet.") =>
     dialog(
       `<div class="spinner"></div><h2 id="scan-status">${esc(s)}</h2><p>${esc(info)}</p>${button("cancel", "Cancel scan", null, "wide")}`,
@@ -289,12 +289,44 @@ async function scan(local = false) {
     if (active.signal.aborted) return;
     for (const [i, file] of files.entries()) {
       status("Reading page " + (i + 1) + " of " + files.length);
+      const proof = [];
+      check = new AbortController();
+      const cancelCheck = () => check.abort();
+      active.signal.addEventListener("abort", cancelCheck, { once: true });
+      const evidence = !local && preferences.review !== "all" && typeof scanEvidence === "function"
+        ? scanEvidence(file, check.signal, workerForScan, proof).catch(() => null)
+        : null;
       const { page, jpg } = local
         ? await readLocal(file, active.signal, status, i + 1, workerForScan)
         : await readSheet(apiKey, file, active.signal, status);
       if (active.signal.aborted) return;
       if (!i) Object.assign(meta, page.meta);
-      page.cells.forEach((c) => (c.page = i));
+      if (evidence) {
+        // Don't hold up a Gemini result for a slow device. Only completed,
+        // position-matched readings can authorize autoplay.
+        status("Checking handwriting on device");
+        let deadline;
+        await Promise.race([evidence, new Promise(resolve => {
+          deadline = setTimeout(resolve, 4000);
+        })]);
+        clearTimeout(deadline);
+        if (active.signal.aborted) return;
+        check.abort();
+        worker?.terminate();
+        worker = null;
+      }
+      active.signal.removeEventListener("abort", cancelCheck);
+      page.cells.forEach((c, j) => {
+        c.page = i;
+        c.strictReview = true;
+        if (!local) {
+          delete c.proof;
+          c.reviewAll = preferences.review === "all";
+          if (page.cells.length === proof.length &&
+              c.n === page.first + Math.floor(j / 2) && c.side === (j % 2 ? "b" : "w"))
+            c.proof = proof[j];
+        }
+      });
       cells = appendPage(cells, page);
       pages.push(jpg);
     }
@@ -351,6 +383,7 @@ async function scan(local = false) {
           button("setup", "Check key and retry", null, "primary wide"),
       );
   } finally {
+    check?.abort();
     worker?.terminate();
     if (controller === active) controller = null;
   }
@@ -476,19 +509,35 @@ function followTurn(flow, previousScroll) {
 // A single optional Stockfish worker per open game. It only sees the
 // position. Wait for bestmove before sending a new search to the worker.
 function createAnalysis() {
-  let worker, ready, running, wanted, last, debounce, timeout;
+  let worker, ready, running, wanted, last, pending, debounce, timeout;
+  let lineCount = 3;
   function stop() {
     clearTimeout(debounce);
     clearTimeout(timeout);
     worker?.terminate();
-    worker = running = wanted = last = null;
+    worker = running = wanted = last = pending = null;
     ready = false;
   }
-  function message(text, variation = "") {
+  function message(text, variation = "", share = 50, lines = []) {
     const status = $("#evaluation");
     if (!status) return;
     status.textContent = text;
+    const depth = $("#eval-depth");
+    if (depth) depth.textContent = "";
     $("#variation").textContent = variation;
+    for (let n = 2; n <= 3; n++) {
+      const score = $("#score" + n), pv = $("#variation" + n);
+      if (score) score.textContent = lines[n - 1]?.label || "";
+      if (pv) pv.textContent = lines[n - 1]?.line || "";
+    }
+    const fill = $("#eval-fill");
+    if (fill) fill.style.height = share + "%";
+  }
+  function display() {
+    const first = last.lines[0];
+    message(first.label, first.line, first.share, last.lines);
+    const depth = $("#eval-depth");
+    if (depth) depth.textContent = last.depth ? "Depth " + last.depth : "";
   }
   function fail() {
     stop();
@@ -502,6 +551,8 @@ function createAnalysis() {
   function start() {
     if (!ready || running || !wanted || wanted === last?.fen) return;
     running = wanted;
+    pending = null;
+    lineCount = Math.min(3, new Chess(running).moves().length);
     send("position fen " + running);
     send("go movetime 1400");
     clearTimeout(timeout);
@@ -510,6 +561,7 @@ function createAnalysis() {
   function update(row) {
     if (row === "uciok") {
       send("setoption name Hash value 16");
+      send("setoption name MultiPV value 3");
       send("isready");
     } else if (row === "readyok") {
       ready = true;
@@ -521,8 +573,8 @@ function createAnalysis() {
         if (!running) return;
         const move = notation(running, row.split(" ")[1]);
         if (!move) return fail();
-        last = { fen: running, title: "Stockfish", line: move };
-        message(last.title, move);
+        last = { fen: running, lines: [{ label: "Best", line: move, share: 50 }] };
+        display();
       }
       running = null;
       start();
@@ -535,18 +587,29 @@ function createAnalysis() {
         score[1] === "mate"
           ? (value < 0 ? "−" : "") + "M" + Math.abs(value)
           : (value > 0 ? "+" : "") + (value / 100).toFixed(2);
-      const title = label + " · Depth " + row.split(" ")[2];
+      const depth = Number(row.split(" ")[2]);
+      const n = Number(row.match(/ multipv (\d+)/)?.[1] || 1);
+      if (n < 1 || n > 3) return;
+      if (n !== 1 && (pending?.fen !== running || pending.depth !== depth)) return;
       const line = notation(running, pv);
-      if (line) {
-        last = { fen: running, title, line };
-        message(title, line);
+      if (!line) return;
+      // Positive scores always favor White. Orientation is handled by CSS.
+      const share = score[1] === "mate" ? (value > 0 ? 100 : 0)
+        : 50 + 47 * Math.tanh(value / 550);
+      if (n === 1) pending = { fen: running, depth, lines: [] };
+      pending.lines[n - 1] = { label, line, share };
+      // A timed search can end partway through a depth. Keep the last
+      // complete set rather than dropping the remaining alternatives.
+      if (pending.lines.filter(Boolean).length === lineCount) {
+        last = pending;
+        display();
       }
     }
   }
   function notation(fen, pv) {
     const board = new Chess(fen),
       moves = [];
-    for (const uci of (pv || "").split(" ").slice(0, 5)) {
+    for (const uci of (pv || "").split(" ").slice(0, 8)) {
       if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) break;
       try {
         moves.push(
@@ -587,9 +650,11 @@ function createAnalysis() {
     const terminal = board.isGameOver();
     wanted = playing || terminal ? null : fen;
     if (running && wanted !== running) send("stop");
-    if (terminal) return message(board.isCheckmate() ? "Checkmate" : "Draw");
+    if (terminal) return board.isCheckmate()
+      ? message("Checkmate", "", board.turn() === "w" ? 0 : 100)
+      : message("Draw");
     if (playing) return message("Analysis paused", "Pause playback to analyze");
-    if (wanted === last?.fen) return message(last.title, last.line);
+    if (wanted === last?.fen) return display();
     message(ready ? "Analyzing…" : "Loading Stockfish…");
     debounce = setTimeout(start, 140);
   }
@@ -619,7 +684,8 @@ function draw() {
   const showRow = !!(!analysis.on && !playing && cell && !game.deletedAt && game.pages.length);
   app.className =
     "review" +
-    (game.pages.length ? " scanned" : "") +
+    (game.pages.length || analysis.on ? " scanned" : "") +
+    (analysis.on ? " analyzing" : "") +
     (showRow ? " correcting" : "");
   if (game.replayLimit != null) {
     game.replayLimit = Math.max(index, game.replayLimit);
@@ -663,11 +729,17 @@ function draw() {
     : `<header>${button("home", "Your games", "back", "solo")}<button class="game-title" data-do="details" aria-label="Edit game details">${esc(title(game))}</button><div class="tools">${button("export", "Export", "share", "solo", !game.cells.length)}${recent.includes(game) ? optionsButton(game) : ""}</div></header>`;
   app.innerHTML = `${boardHeader}
  ${game.includeClocks && !entering ? `<div class="clocks">${clock(0)}${clock(1)}</div>` : ""}
+ ${analysis.on ? `<section class="engine-lines" aria-label="Stockfish analysis from White’s perspective">
+   <div class="pv"><strong id="evaluation"></strong><span id="variation"></span><small id="eval-depth"></small></div>
+   <div class="pv"><strong id="score2"></strong><span id="variation2"></span></div>
+   <div class="pv"><strong id="score3"></strong><span id="variation3"></span></div>
+ </section><div class="analysis-board">
+   <div class="eval-bar${flip ? " reversed" : ""}" aria-hidden="true"><div id="eval-fill"></div></div>` : ""}
  <div id="board" aria-label="Chessboard" ${game.deletedAt ? "inert" : ""}></div>
+ ${analysis.on ? "</div>" : ""}
  ${showRow ? '<button id="crop" data-do="photo" aria-label="Enlarge handwritten row"></button>' : ""}
  ${scoreTable(flow)}
  <div class="under" ${entering ? "hidden" : ""}><span id="hint" ${analysis.on ? "hidden" : ""}>${game.cells.some((c) => c.singleRead) && !game.deletedAt ? "<small>One reading · Check the moves</small>" : ""}${prompt}</span>
- ${analysis.on ? '<div class="evaluation" aria-label="Stockfish score from White’s perspective"><strong id="evaluation"></strong><div id="variation"></div></div>' : ""}
  ${canAnalyze ? `<button id="analysis" data-do="analysis" aria-label="Stockfish analysis" aria-pressed="${analysis.on}">Analysis</button>` : ""}
  ${canPlay ? button("play", playing ? "Pause" : flow.finished ? "Restart" : "Play", playing ? "pause" : flow.finished ? "restart" : "play", "solo") : ""}
  ${photo ? button("photo", "View scoresheet", "photo", "solo") : ""}

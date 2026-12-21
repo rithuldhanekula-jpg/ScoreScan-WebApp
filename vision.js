@@ -412,20 +412,69 @@ const SheetVision = (() => {
       }
     return { lines, panels: 2, rows: lines.length - 1, open: true };
   }
+  // Count actual printed dividers between row intersections. A page edge
+  // and a column of clocks can otherwise produce a plausible 30-row table.
+  function support(image, grid) {
+    if (grid?.panels !== 2 || grid.rows !== 30) return 0;
+    const { w, h, d } = image;
+    const columns = grid.open ? [0, 2, 3, 5, 6] : [0, 1, 2, 3, 4, 5, 6];
+    const hits = Array(7).fill(0);
+    for (const [i, row] of grid.lines.entries()) {
+      for (const [j, [x, y]] of row.entries()) {
+        if (!Number.isFinite(x + y) || (j && x <= row[j - 1][0]) ||
+            (i && y <= grid.lines[i - 1][j][1])) return 0;
+      }
+      if (!i) continue;
+      for (const j of columns) {
+        const [a, b] = grid.lines[i - 1][j];
+        for (let k = 2; k <= 8; k++) {
+          const x = Math.round(mix(a, row[j][0], k / 10) * w);
+          const y = Math.round(mix(b, row[j][1], k / 10) * h);
+          if (x < 5 || x >= w - 5 || y < 0 || y >= h) continue;
+          const p = y * w + x;
+          const line = Math.min(d[p-2], d[p-1], d[p], d[p+1], d[p+2]);
+          if (Math.min(d[p-5], d[p+5]) - line > 40) hits[j]++;
+        }
+      }
+    }
+    const ratios = columns.map(j => hits[j] / (grid.rows * 7));
+    const mean = ratios.reduce((a, b) => a + b) / ratios.length;
+    return 0.6 * mean + 0.4 * Math.min(...ratios);
+  }
   function detect(image) {
+    const full = detectTable(image);
+    if (full?.reliable) return full;
+    // Retry in the paper's bounds when a dark desk surrounds a small sheet.
+    const { w, h, d } = image;
+    const cols = new Uint32Array(w), rows = new Uint32Array(h);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++)
+        if (d[y*w+x] > 145) { cols[x]++; rows[y]++; }
+    const left = cols.findIndex(n => n > h * 0.21);
+    const top = rows.findIndex(n => n > w * 0.21);
+    const width = cols.findLastIndex(n => n > h * 0.21) - left + 1;
+    const height = rows.findLastIndex(n => n > w * 0.21) - top + 1;
+    if (width < w * 0.35 || height < h * 0.35 || width * height > w * h * 0.9)
+      return full;
+    const pixels = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const at = (y + top) * w + left;
+      pixels.set(d.subarray(at, at + width), y * width);
+    }
+    const paper = detectTable({ w: width, h: height, d: pixels });
+    if (!paper?.reliable) return full;
+    paper.lines = paper.lines.map(row => row.map(([x,y]) =>
+      [(left + x * width) / w, (top + y * height) / h]));
+    return paper;
+  }
+  function detectTable(image) {
     const grid = ruledGrid(image);
-    if (grid?.panels === 2 && grid.rows === 30) return grid;
+    const ruledScore = support(image, grid);
+    if (ruledScore >= 0.69) return { ...grid, reliable: true };
     const open = openColumns(image);
-    if (open?.rows !== 30) return grid;
-    const valid = open.lines.every((row, i) =>
-      row.every(
-        ([x, y], j) =>
-          Number.isFinite(x + y) &&
-          (!j || x > row[j - 1][0]) &&
-          (!i || y > open.lines[i - 1][j][1]),
-      ),
-    );
-    return valid ? open : grid;
+    const openScore = support(image, open);
+    const best = openScore > ruledScore ? open : grid;
+    return best && { ...best, reliable: Math.max(openScore, ruledScore) >= 0.59 };
   }
 
   function manual(corners, panels, rows) {
@@ -607,17 +656,17 @@ const SheetVision = (() => {
     const { ink, W, H } = move;
     let n = 0,
       rows = 0;
-    for (let y = Math.floor(0.23 * H); y < 0.78 * H; y++) {
+    for (let y = Math.floor(0.17 * H); y < 0.8 * H; y++) {
       let marked = false;
-      for (let x = Math.ceil(0.06 * W); x < W * 0.96; x++) {
+      for (let x = Math.ceil(0.1 * W); x < W * 0.9; x++) {
         if (ink[y * W + x] > 0.45) {
-          n++;
+          n += ink[y * W + x];
           marked = true;
         }
       }
       if (marked) rows++;
     }
-    return rows >= Math.max(2, 0.14 * H) && n >= Math.max(4, 0.022 * H * H);
+    return rows >= Math.max(2, 0.14 * H) && n >= Math.max(4, 0.04 * H * H);
   }
   function extract(image, grid, clocks = true) {
     const { panels, rows, lines } = grid,

@@ -487,20 +487,68 @@ footer {
   background: var(--clay);
   border-color: var(--clay);
 }
-.evaluation {
-  min-width: 0;
-  flex: 1;
+.engine-lines {
+  margin: 0 0 7px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
-  line-height: 1.4;
+  color: var(--muted);
+  border-block: 1px solid var(--line);
 }
-.evaluation strong {
-  font-weight: 500;
+.pv {
+  display: flex;
+  height: 24px;
+  gap: 8px;
+  align-items: center;
+}
+.analyzing .under #analysis { margin-right: auto; }
+.pv:first-child {
   color: var(--ink);
+  font-weight: 500;
 }
-#variation {
+.pv + .pv { border-top: 1px solid var(--line); }
+.pv strong { flex: none; min-width: 46px; font-weight: 500; }
+.pv span {
+  flex: 1;
   white-space: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
+}
+.pv small { font-size: 11px; color: var(--muted); }
+.analysis-board {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  gap: 6px;
+  align-self: center;
+  width: min(100%, max(228px, calc(100dvh - var(--top) - var(--bottom) - 340px)));
+}
+#app.analyzing .analysis-board #board {
+  width: 100%;
+  max-width: none;
+}
+.eval-bar {
+  position: relative;
+  background: var(--ink);
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid var(--strong, #cfcbc0);
+}
+.eval-bar::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 1px;
+  background: #99958c;
+}
+#eval-fill {
+  position: absolute;
+  inset: auto 0 0;
+  height: 50%;
+  background: white;
+  transition: height 140ms ease-out;
+}
+.reversed #eval-fill { inset: 0 0 auto; }
+@media (prefers-reduced-motion: reduce) {
+  #eval-fill { transition: none; }
 }
 .speed {
   padding: 0;
